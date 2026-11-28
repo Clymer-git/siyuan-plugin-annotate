@@ -23,7 +23,11 @@ let failed = 0;
 
 function check(name, condition, detail = "") {
     results.push({name, ok: Boolean(condition), detail});
-    if (!condition) failed++;
+    if (!condition) {
+        failed++;
+        // 失败必须出声：以前只记计数，出问题时根本不知道是哪一条挂了
+        console.log(`FAIL  ${name}${detail ? "  [" + detail + "]" : ""}`);
+    }
 }
 
 const read = async (p) => await readFile(path.join(target, p));
@@ -801,7 +805,7 @@ check("全屏按钮样式：贴住「保存」右侧，全屏时高亮",
 // ---- v0.17.0：分割线按需 / 序号下拉 / 全屏遮挡 ----
 check("悬浮条分三区：常驻工具 | 工具名称 | 参数，两处 1px 竖线（1.4.2-alpha.1）",
     (js.match(/annot-context__sep/g) || []).length >= 2 &&
-    /const nameBlock = TOOL_NAME\[type\]/.test(js) &&
+    /const nameBlock = !this\.cropMode && TOOL_NAME\[type\]/.test(js) &&
     /bar\.innerHTML = base \+ alignPanel \+ rest;/.test(js));
 check("平移工具不再显示提示文字，与「选择」一样只留两颗常驻按钮",
     /if \(this\.activeTool === "pan"\) \{[\s\S]{0,200}?html = "";/.test(js) &&
@@ -1809,17 +1813,37 @@ check("1.4.4-alpha.6：打字时点顶栏不抢焦点；切颜色当场反映到
     /private render\(\): void \{[\s\S]{0,200}?this\.syncTextEditorLook\(\);/.test(srcEditor2));
 
 check("1.4.4-alpha.6：文本描边 / 背景等专属取色也有保存预设与点击切换",
-    srcEditor2.includes('const withSaved = target.kind !== "extend-bg";') &&
+    srcEditor2.includes('const withSaved = true;') &&
     srcEditor2.includes('if (this.colorPopTarget?.kind === "prop")') &&
     srcEditor2.includes("this.applyWheelColor(hex, true);"));
 
 check("1.4.4-alpha.6：描边取色记进自己那套 custom，保存预设不再退回顶栏色",
     srcEditor2.includes('private textColorState: ColorPresetState = loadColorPresets("text");') &&
-    srcEditor2.includes("private usesTextColorPresets(): boolean") &&
+    srcColorPresets.includes('"siyuan-plugin-annotate:extend-colors"') &&
     srcColorPresets.includes('const TEXT_STORAGE_KEY = "siyuan-plugin-annotate:text-colors";') &&
-    srcColorPresets.includes('scope: "main" | "text"') &&
+    srcColorPresets.includes('"main" | "text" | "extend"') &&
     srcEditor2.includes("const next = setCustomColor(this.activeColorState(), hex);") &&
     srcEditor2.includes("this.usesTextColorPresets() ? null : normalizeColorHex(this.current.color)"));
+
+check("1.4.5-alpha.4：裁剪按钮圆底 + 带圈勾叉（图标缩到圆底 74%，留呼吸位）",
+    srcEditor2.includes("const dot = (9 * 0.52) / zoom;") &&
+    srcEditor2.includes("const CROP_CHECK_VIEWBOX = 1024;") &&
+    !srcEditor2.includes("filter:drop-shadow(0 1px 2px rgba(32,45,62,.35))") &&
+    srcEditor2.includes('"apply", "#3575f0", CROP_CHECK_PATHS') &&
+    srcEditor2.includes('"cancel", "#ffffff", CROP_CROSS_PATHS') &&
+    srcEditor2.includes("const scale = (radius * 2 * 0.74) / CROP_CHECK_VIEWBOX;") &&
+    srcEditor2.includes("M512 1024c-281.6 0-512-230.4") &&
+    !srcEditor2.includes("#22C55E"));
+
+check("1.4.5-alpha.6：裁剪面板已还原，但提示文字与名称区仍保持清理状态",
+    !srcEditor2.includes("在图上拖出保留区域，回车确认") &&
+    /if \(panel\) panel\.hidden = !this\.cropMode;/.test(srcEditor2));
+
+check("1.4.5：移动端扩展面板位置/宽度写在文件末尾，且外观栏 hidden 有 !important",
+    (srcCss || "").lastIndexOf(".annot-root--mobile .annot-extend") > (srcCss || "").lastIndexOf(".annot-root--mobile .annot-sidebar {") &&
+    /\.annot-root--mobile \.annot-extend \{[\s\S]{0,600}?position: absolute;/.test(srcCss || "") &&
+    /\.annot-amount input \{[\s\S]{0,120}?min-width: 0;/.test(srcCss || "") &&
+    /\.annot-root--mobile \.annot-mobile-style\[hidden\] \{[\s\S]{0,60}?display: none !important;/.test(srcCss || ""));
 
 console.log(`\n静态回归 / smoke test：${results.length - failed}/${results.length} 通过\n`);
 console.log("=== SHA256 ===");

@@ -5341,9 +5341,11 @@ if (process.argv[3] === "--m8") {
 
     // 7) 触摸进裁剪：上栏换成比例、裁剪面板以抽屉打开
     click('[data-canvas-op="crop"]');
-    check("M8 触摸进入裁剪后，裁剪面板以抽屉打开",
-        q('[data-role="crop-side"]')?.classList.contains("is-open"),
-        String(q('[data-role="crop-side"]')?.className));
+    check("1.4.5-alpha.19：移动端裁剪不滑出抽屉，顶栏按钮＝图标＋「恢复原图」",
+        !q('[data-role="crop-side"]')?.classList.contains("is-open") &&
+        (q('[data-role="mobile-topbar"]')?.textContent || "").includes("恢复原图") &&
+        !!q('[data-role="mobile-topbar"] .annot-mobile-topbar__glyph'),
+        String(q('[data-role="mobile-topbar"]')?.textContent));
     check("M8 裁剪态上栏换成比例快选",
         styleGroups().includes("ratios") &&
         all('[data-role="mobile-style"] [data-action="crop-ratio"]').length === 11,

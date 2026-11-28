@@ -23,6 +23,8 @@ export const MAX_SAVED_COLORS = 12;
 const STORAGE_KEY = "siyuan-plugin-annotate:colors";
 /** 文本描边 / 背景专用的一套预设，和顶栏那套各存各的，互不影响 */
 const TEXT_STORAGE_KEY = "siyuan-plugin-annotate:text-colors";
+/** 扩展画布的「画布底色」再单独一套，三套互不干扰 */
+const EXTEND_STORAGE_KEY = "siyuan-plugin-annotate:extend-colors";
 
 export const EMPTY_COLOR_STATE: ColorPresetState = {custom: null, saved: []};
 
@@ -51,8 +53,16 @@ function sanitize(input: unknown): ColorPresetState {
     return {custom, saved};
 }
 
-export function loadColorPresets(scope: "main" | "text" = "main"): ColorPresetState {
-    const key = scope === "text" ? TEXT_STORAGE_KEY : STORAGE_KEY;
+export type ColorScope = "main" | "text" | "extend";
+
+function storageKey(scope: ColorScope): string {
+    if (scope === "text") return TEXT_STORAGE_KEY;
+    if (scope === "extend") return EXTEND_STORAGE_KEY;
+    return STORAGE_KEY;
+}
+
+export function loadColorPresets(scope: ColorScope = "main"): ColorPresetState {
+    const key = storageKey(scope);
     try {
         const raw = readItem(key);
         if (!raw) return {custom: null, saved: []};
@@ -62,8 +72,8 @@ export function loadColorPresets(scope: "main" | "text" = "main"): ColorPresetSt
     }
 }
 
-export function saveColorPresets(state: ColorPresetState, scope: "main" | "text" = "main"): void {
-    const key = scope === "text" ? TEXT_STORAGE_KEY : STORAGE_KEY;
+export function saveColorPresets(state: ColorPresetState, scope: ColorScope = "main"): void {
+    const key = storageKey(scope);
     try {
         writeItem(key, JSON.stringify(sanitize(state)));
     } catch {

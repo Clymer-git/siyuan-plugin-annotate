@@ -148,8 +148,13 @@ const MIN_CROP_SIZE = 24;
 const COMPACT_WIDTH = 880;
 
 /** 裁剪框上的 ✓ / ✕：24 视图的描边路径，画在彩色圆底上 */
-const CROP_CHECK_PATH = "M6.4 12.6l3.7 3.7 7.5-8.2";
-const CROP_CROSS_PATH = "M8 8l8 8M16 8l-8 8";
+/** 确认（对勾）：用户给的 1024 视图原稿，只取勾本体；外圈圆环丢掉，因为按钮自带圆底色块 */
+/** 确认：用户给的 1024 视图原稿，本体 + 外圈圆环两层 */
+const CROP_CHECK_PATHS = ["M710.4 332.8L428.8 608 313.6 492.8c-19.2-12.8-38.4-12.8-57.6 0-12.8 19.2-12.8 44.8 0 57.6l147.2 140.8c12.8 12.8 38.4 12.8 57.6 0L768 384c12.8-12.8 12.8-38.4 0-51.2-12.8-12.8-38.4-12.8-57.6 0z", "M512 1024c-281.6 0-512-230.4-512-512s230.4-512 512-512c108.8 0 211.2 32 300.8 96 12.8 12.8 19.2 32 6.4 44.8s-32 19.2-44.8 6.4C697.6 89.6 608 64 512 64 262.4 64 64 262.4 64 512s198.4 448 448 448 448-198.4 448-448c0-76.8-19.2-153.6-57.6-224-6.4-12.8-6.4-32 12.8-44.8 12.8-6.4 32-6.4 44.8 12.8 38.4 76.8 64 166.4 64 256 0 281.6-230.4 512-512 512z"];
+const CROP_CHECK_VIEWBOX = 1024;
+/** 取消（叉）：用户给的 1024 视图原稿，只取叉本体；外圈圆环丢掉 */
+/** 取消：用户给的 1024 视图原稿，本体 + 外圈圆环两层 */
+const CROP_CROSS_PATHS = ["M307.2 307.2c-12.8 12.8-12.8 44.8 0 57.6L460.8 512l-147.2 147.2c-12.8 12.8-12.8 38.4 0 51.2 12.8 12.8 38.4 12.8 51.2 0L512 563.2l147.2 147.2c12.8 12.8 38.4 12.8 51.2 0 12.8-12.8 12.8-38.4 0-51.2L563.2 512l147.2-147.2c12.8-12.8 12.8-38.4 0-51.2-12.8-12.8-38.4-12.8-51.2 0L512 460.8 364.8 307.2c-12.8-12.8-44.8-12.8-57.6 0z", "M512 1024c-281.6 0-512-230.4-512-512s230.4-512 512-512c108.8 0 211.2 32 300.8 96 12.8 12.8 19.2 32 6.4 44.8s-32 19.2-44.8 6.4C697.6 89.6 608 64 512 64 262.4 64 64 262.4 64 512s198.4 448 448 448 448-198.4 448-448c0-76.8-19.2-153.6-57.6-224-6.4-12.8-6.4-32 12.8-44.8 12.8-6.4 32-6.4 44.8 12.8 38.4 76.8 64 166.4 64 256 0 281.6-230.4 512-512 512z"];
 
 /** 各手柄对应的鼠标指针（角斜向、边单向） */
 function cropCursor(handle: CropHandle): string {
@@ -629,6 +634,8 @@ export class AnnotEditor {
     private colorState: ColorPresetState = loadColorPresets();
     /** 文本描边 / 背景专用的另一套预设，和顶栏那套完全分开，互不同步 */
     private textColorState: ColorPresetState = loadColorPresets("text");
+    /** 扩展画布「画布底色」的第三套预设，和顶栏、文本描边都不共享 */
+    private extendColorState: ColorPresetState = loadColorPresets("extend");
     /** 颜色预设正在被拖动的下标；null = 没在拖 */
     private colorDragIndex: number | null = null;
     /** 拖动开始时记录指针位置，超过阈值才算「拖」，否则仍是点击应用颜色 */
@@ -659,6 +666,8 @@ export class AnnotEditor {
 
     // 裁切：先拖出保留区域，确认后才真正裁
     private cropMode = false;
+    /** 扩展画布面板开着没有 —— 和 cropMode 完全对等，由它决定右侧那一格归谁 */
+    private extendMode = false;
     private cropRect: Bounds | null = null;
     private cropDragStart: Point | null = null;
     /** 正在拖的手柄（nw/ne/... 为缩放，null 表示没在缩放） */
@@ -891,78 +900,6 @@ export class AnnotEditor {
                 ${helpRows}
             </div>
             <div class="annot-color-pop" data-role="color-pop" role="dialog" aria-label="自定义颜色" hidden></div>
-            <div class="annot-extend" data-role="extend-pop" hidden>
-                <div class="annot-help__head">扩展画布
-                    <button type="button" class="annot-icon-btn" data-action="extend-cancel" aria-label="关闭">✕</button>
-                </div>
-
-                <div class="annot-extend__block">
-                    <span class="annot-extend__label">往哪边扩</span>
-                    <div class="annot-extend__top">
-                        <div class="annot-dirs" data-role="extend-dirs">
-                            <button type="button" class="annot-dir annot-dir--top" data-dir="top"
-                                title="向上扩展" aria-label="向上扩展">${ARROW_ICON(0)}</button>
-                            <button type="button" class="annot-dir annot-dir--left" data-dir="left"
-                                title="向左扩展" aria-label="向左扩展">${ARROW_ICON(-90)}</button>
-                            <button type="button" class="annot-dir annot-dir--all" data-dir="all"
-                                title="四周同步：四个方向全选并共用第一个数值" aria-label="四周同步">四周<br>同步</button>
-                            <button type="button" class="annot-dir annot-dir--right" data-dir="right"
-                                title="向右扩展" aria-label="向右扩展">${ARROW_ICON(90)}</button>
-                            <button type="button" class="annot-dir annot-dir--bottom" data-dir="bottom"
-                                title="向下扩展" aria-label="向下扩展">${ARROW_ICON(180)}</button>
-                        </div>
-                        <div class="annot-extend__amounts" data-role="extend-amounts">
-                            <div class="annot-amount" data-size="top">
-                                <span>上</span>
-                                <input type="number" data-role="extend-top" min="1" max="2000" step="10" value="60"
-                                    aria-label="向上扩展量">
-                                <button type="button" class="annot-link" data-action="toggle-link"
-                                    aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
-                            </div>
-                            <div class="annot-amount" data-size="bottom">
-                                <span>下</span>
-                                <input type="number" data-role="extend-bottom" min="1" max="2000" step="10" value="60"
-                                    aria-label="向下扩展量">
-                                <button type="button" class="annot-link" data-action="toggle-link"
-                                    aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
-                            </div>
-                            <div class="annot-amount" data-size="left">
-                                <span>左</span>
-                                <input type="number" data-role="extend-left" min="1" max="2000" step="10" value="60"
-                                    aria-label="向左扩展量">
-                                <button type="button" class="annot-link" data-action="toggle-link"
-                                    aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
-                            </div>
-                            <div class="annot-amount" data-size="right">
-                                <span>右</span>
-                                <input type="number" data-role="extend-right" min="1" max="2000" step="10" value="60"
-                                    aria-label="向右扩展量">
-                                <button type="button" class="annot-link" data-action="toggle-link"
-                                    aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
-                            </div>
-                        </div>
-                    </div>
-                    <p class="annot-extend__hint">先点四个箭头挑选要往哪边扩：<b>只有选中的方向能填数值</b>，没选中的会锁死。点锁链后，选中的方向共用一个数，只在第一个选中的框里输入。</p>
-                </div>
-
-                <div class="annot-extend__block">
-                    <span class="annot-extend__label">画布底色</span>
-                    <div class="annot-bgs" data-role="extend-bgs">
-                        <button type="button" class="annot-bg is-active" data-bg="transparent" title="留白保持透明">透明</button>
-                        <button type="button" class="annot-bg" data-bg="white" style="background:#FFFFFF" title="白色"></button>
-                        <button type="button" class="annot-bg" data-bg="black" style="background:#000000" title="黑色"></button>
-                        <button type="button" class="annot-bg annot-bg--custom" data-bg="custom1"
-                            data-role="bg-custom1" title="自定义颜色（点开色轮）" aria-label="自定义底色"></button>
-                        <button type="button" class="annot-bg annot-bg--custom"
-                            data-role="bg-custom2" data-action="bg-pick" aria-label="吸管取色"
-                            title="吸管：点一下，然后从图片上取色"><svg class="annot-pick-icon"
-                                viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><path d="M96.376 993.882c-21.082 0-39.152-3.011-54.211-15.058-15.06-15.06-21.083-30.118-21.083-51.2s9.036-39.153 21.083-51.2L102.4 819.2v-6.024c-6.024-45.176 6.024-87.34 39.153-120.47l358.4-358.4L391.529 222.87c-3.011-3.012-6.023-12.047-6.023-18.071 0-6.024 3.012-12.047 6.023-18.07 3.012-3.012 12.047-6.024 18.071-6.024 6.024 0 12.047 3.012 18.07 6.023l75.295 75.295 168.659-168.66c36.14-36.14 81.317-54.211 132.517-54.211 48.188 0 96.377 21.082 132.518 54.212 72.282 72.282 72.282 189.74 0 262.023L768 524.048l75.294 75.293c3.012 3.012 6.024 12.047 6.024 18.07 0 6.024-3.012 12.048-6.024 18.071-6.023 6.024-12.047 6.024-18.07 6.024-6.024 0-12.048-3.012-18.071-6.024L698.729 527.06l-361.411 358.4c-27.106 27.106-60.236 39.153-96.377 39.153-6.023 0-15.059 0-24.094-3.012h-6.023l-60.236 54.212c-12.047 15.059-33.13 18.07-54.212 18.07z m78.306-268.047c-21.082 21.083-30.117 57.224-21.082 87.341 3.012 6.024 3.012 9.036 3.012 12.048v6.023l-3.012 3.012-6.024 6.023-66.258 66.26c-9.036 9.034-9.036 21.082-6.024 30.117 3.012 9.035 15.059 18.07 27.106 18.07 6.024 0 15.059-3.011 21.082-9.035l69.27-69.27 3.013-3.012h9.035c3.012 0 6.024 0 9.035 3.012 9.036 3.011 18.07 3.011 27.106 3.011 24.094 0 45.177-9.035 63.247-27.106l358.4-358.4-126.494-126.494-361.412 358.4zM801.13 90.353c-36.14 0-72.282 15.059-96.376 39.153L536.094 298.165 731.86 493.929l168.659-168.658c54.211-54.212 54.211-141.553 0-195.765-27.106-24.094-63.247-39.153-99.389-39.153z" fill="currentColor"/></svg></button>
-                    </div>
-                    <p class="annot-extend__tip" data-role="extend-tip">透明＝不铺色；白/黑/自定义＝给扩出来的区域铺底色。吸管可以直接吸图片上的颜色。</p>
-                </div>
-
-                <button type="button" class="annot-btn annot-btn--primary" data-action="extend-apply">应用扩展</button>
-            </div>
             <div class="annot-main">
                 <div class="annot-imagebar" role="toolbar" aria-label="绘图与图像处理" data-role="imagebar">
                     <div class="annot-imagebar__group annot-imagebar__tools" data-role="tool-buttons"
@@ -1011,6 +948,81 @@ export class AnnotEditor {
                         <button type="button" class="annot-btn" data-action="crop-cancel">取消</button>
                     </div>
                 </aside>
+                <aside class="annot-sidebar annot-extend" data-role="extend-pop" hidden>
+                    <div class="annot-panel-head">
+                        <span class="annot-panel-head__title">扩展画布</span>
+                    </div>
+
+                    <div class="annot-extend__block">
+                        <span class="annot-extend__label">往哪边扩</span>
+                        <div class="annot-extend__top">
+                            <div class="annot-dirs" data-role="extend-dirs">
+                                <button type="button" class="annot-dir annot-dir--top" data-dir="top"
+                                    title="向上扩展" aria-label="向上扩展">${ARROW_ICON(0)}</button>
+                                <button type="button" class="annot-dir annot-dir--left" data-dir="left"
+                                    title="向左扩展" aria-label="向左扩展">${ARROW_ICON(-90)}</button>
+                                <button type="button" class="annot-dir annot-dir--all" data-dir="all"
+                                    title="四周同步：四个方向全选并共用第一个数值" aria-label="四周同步">四周<br>同步</button>
+                                <button type="button" class="annot-dir annot-dir--right" data-dir="right"
+                                    title="向右扩展" aria-label="向右扩展">${ARROW_ICON(90)}</button>
+                                <button type="button" class="annot-dir annot-dir--bottom" data-dir="bottom"
+                                    title="向下扩展" aria-label="向下扩展">${ARROW_ICON(180)}</button>
+                            </div>
+                            <div class="annot-extend__amounts" data-role="extend-amounts">
+                                <div class="annot-amount" data-size="top">
+                                    <span>上</span>
+                                    <input type="number" data-role="extend-top" min="1" max="2000" step="10" value="60"
+                                        aria-label="向上扩展量">
+                                    <button type="button" class="annot-link" data-action="toggle-link"
+                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                </div>
+                                <div class="annot-amount" data-size="bottom">
+                                    <span>下</span>
+                                    <input type="number" data-role="extend-bottom" min="1" max="2000" step="10" value="60"
+                                        aria-label="向下扩展量">
+                                    <button type="button" class="annot-link" data-action="toggle-link"
+                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                </div>
+                                <div class="annot-amount" data-size="left">
+                                    <span>左</span>
+                                    <input type="number" data-role="extend-left" min="1" max="2000" step="10" value="60"
+                                        aria-label="向左扩展量">
+                                    <button type="button" class="annot-link" data-action="toggle-link"
+                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                </div>
+                                <div class="annot-amount" data-size="right">
+                                    <span>右</span>
+                                    <input type="number" data-role="extend-right" min="1" max="2000" step="10" value="60"
+                                        aria-label="向右扩展量">
+                                    <button type="button" class="annot-link" data-action="toggle-link"
+                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                </div>
+                            </div>
+                        </div>
+                        <p class="annot-extend__hint">先点四个箭头挑选要往哪边扩：<b>只有选中的方向能填数值</b>，没选中的会锁死。点锁链后，选中的方向共用一个数，只在第一个选中的框里输入。</p>
+                    </div>
+
+                    <div class="annot-extend__block">
+                        <span class="annot-extend__label">画布底色</span>
+                        <div class="annot-bgs" data-role="extend-bgs">
+                            <button type="button" class="annot-bg is-active" data-bg="transparent" title="透明：扩出来的区域留白" aria-label="透明底色"></button>
+                            <button type="button" class="annot-bg" data-bg="white" style="background:#FFFFFF" title="白色"></button>
+                            <button type="button" class="annot-bg" data-bg="black" style="background:#000000" title="黑色"></button>
+                            <button type="button" class="annot-bg annot-bg--custom" data-bg="custom1"
+                                data-role="bg-custom1" title="自定义颜色（点开色轮）" aria-label="自定义底色"></button>
+                            <button type="button" class="annot-bg annot-bg--custom"
+                                data-role="bg-custom2" data-action="bg-pick" aria-label="吸管取色"
+                                title="吸管：点一下，然后从图片上取色"><svg class="annot-pick-icon"
+                                    viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><path d="M96.376 993.882c-21.082 0-39.152-3.011-54.211-15.058-15.06-15.06-21.083-30.118-21.083-51.2s9.036-39.153 21.083-51.2L102.4 819.2v-6.024c-6.024-45.176 6.024-87.34 39.153-120.47l358.4-358.4L391.529 222.87c-3.011-3.012-6.023-12.047-6.023-18.071 0-6.024 3.012-12.047 6.023-18.07 3.012-3.012 12.047-6.024 18.071-6.024 6.024 0 12.047 3.012 18.07 6.023l75.295 75.295 168.659-168.66c36.14-36.14 81.317-54.211 132.517-54.211 48.188 0 96.377 21.082 132.518 54.212 72.282 72.282 72.282 189.74 0 262.023L768 524.048l75.294 75.293c3.012 3.012 6.024 12.047 6.024 18.07 0 6.024-3.012 12.048-6.024 18.071-6.023 6.024-12.047 6.024-18.07 6.024-6.024 0-12.048-3.012-18.071-6.024L698.729 527.06l-361.411 358.4c-27.106 27.106-60.236 39.153-96.377 39.153-6.023 0-15.059 0-24.094-3.012h-6.023l-60.236 54.212c-12.047 15.059-33.13 18.07-54.212 18.07z m78.306-268.047c-21.082 21.083-30.117 57.224-21.082 87.341 3.012 6.024 3.012 9.036 3.012 12.048v6.023l-3.012 3.012-6.024 6.023-66.258 66.26c-9.036 9.034-9.036 21.082-6.024 30.117 3.012 9.035 15.059 18.07 27.106 18.07 6.024 0 15.059-3.011 21.082-9.035l69.27-69.27 3.013-3.012h9.035c3.012 0 6.024 0 9.035 3.012 9.036 3.011 18.07 3.011 27.106 3.011 24.094 0 45.177-9.035 63.247-27.106l358.4-358.4-126.494-126.494-361.412 358.4zM801.13 90.353c-36.14 0-72.282 15.059-96.376 39.153L536.094 298.165 731.86 493.929l168.659-168.658c54.211-54.212 54.211-141.553 0-195.765-27.106-24.094-63.247-39.153-99.389-39.153z" fill="currentColor"/></svg></button>
+                        </div>
+                        <p class="annot-extend__tip" data-role="extend-tip">透明＝不铺色；白/黑/自定义＝给扩出来的区域铺底色。吸管可以直接吸图片上的颜色。</p>
+                    </div>
+
+                    <div class="annot-extend__actions">
+                        <button type="button" class="annot-btn annot-btn--primary" data-action="extend-apply">应用扩展</button>
+                        <button type="button" class="annot-btn" data-action="extend-cancel">取消</button>
+                    </div>
+                </div>
             </div>
             ${this.mobile ? `
             <!-- 两颗独立圆钮 + 中间两颗等宽胶囊：左「选择」、右「对齐」（触屏不设平移，画布用双指拖动 / 捏合）。
@@ -1586,7 +1598,11 @@ export class AnnotEditor {
             if (!hex) return;
             // 高亮按 custom 判定，跟着指过去，否则会一直赖在最后保存的那一颗
             this.setActiveColorState(setCustomColor(this.activeColorState(), hex));
-            if (this.colorPopTarget?.kind === "prop") {
+            if (this.colorPopTarget?.kind === "extend-bg") {
+                // 画布底色：落回底色的自定义槽位
+                this.applyWheelColor(hex, true);
+                this.colorWheel?.setColor(hex);
+            } else if (this.colorPopTarget?.kind === "prop") {
                 // 文本描边 / 文本背景 / 对象颜色：落到对应的那个属性上
                 this.applyWheelColor(hex, true);
                 this.colorWheel?.setColor(hex);
@@ -4530,6 +4546,13 @@ export class AnnotEditor {
         if (!this.mobile || !this.root) return;
         const host = this.root.querySelector<HTMLElement>('[data-role="mobile-style"]');
         if (!host) return;
+        // 扩展画布开放时这条通用外观栏没有意义（改的是整张画布底色，不是选中对象）
+        // 而且抽屉会盖住它，索性整条收起来，把画面留给面板
+        if (this.extendMode) {
+            host.hidden = true;
+            return;
+        }
+        host.hidden = false;
         // 选中两个以上：这一条让位给「对齐条」——已选 N 个 + 8 颗按钮（可左右滑）
         if (this.selectedIds.length >= 2 && !this.cropMode) {
             const alignKey = `align|${this.selectedIds.length}`;
@@ -4989,6 +5012,24 @@ export class AnnotEditor {
         if (!this.mobile || !this.root) return;
         const bar = this.root.querySelector<HTMLElement>('[data-role="mobile-topbar"]');
         if (!bar) return;
+        // 裁剪态：桌面那套参数这里都不需要，只留一颗把框铺回整张原图的按钮
+        if (this.cropMode) {
+            bar.hidden = false;
+            if (this.mobileTopKey !== "crop") {
+                this.mobileTopKey = "crop";
+                this.mobilePopKey = null;
+                bar.innerHTML = `<button type="button" class="annot-mobile-topbar__btn"
+                    data-action="crop-full" title="恢复整张原图" aria-label="恢复整张原图">
+                    <svg class="annot-mobile-topbar__glyph" width="20" height="20"
+                        viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
+                        <path d="M804.572 73.142c80.79 0 146.286 65.496 146.286 146.286v585.144c0 80.79-65.496 146.286-146.286 146.286H219.428c-80.79 0-146.286-65.496-146.286-146.286V219.428c0-80.79 65.496-146.286 146.286-146.286h585.144z m0 73.144H219.428c-40.396 0-73.142 32.746-73.142 73.142v585.144c0 40.396 32.746 73.142 73.142 73.142h585.144c40.396 0 73.142-32.746 73.142-73.142V219.428c0-40.396-32.746-73.142-73.142-73.142z"
+                            fill="currentColor"></path>
+                        <path d="M452.554 475.428c60.594 0 109.714 49.12 109.714 109.714V907.5h-73.144V585.142c0-20.196-16.372-36.57-36.57-36.57H133.072v-73.144h319.48z"
+                            fill="currentColor"></path>
+                    </svg><span>恢复原图</span></button>`;
+            }
+            return;
+        }
         const items = this.mobileTopItems();
         if (!items.length) {
             bar.hidden = true;
@@ -5194,8 +5235,9 @@ export class AnnotEditor {
         if (this.cropMode) this.mobileSheetOpen = false;
         const sheet = this.root.querySelector<HTMLElement>('[data-role="sidebar"]');
         sheet?.classList.toggle("is-open", this.mobileSheetOpen);
+        // 移动端不留裁剪抽屉：比例在底部通用栏里就能选，这里只保留顶部一颗「恢复整张原图」
         const cropSheet = this.root.querySelector<HTMLElement>('[data-role="crop-side"]');
-        cropSheet?.classList.toggle("is-open", this.cropMode);
+        cropSheet?.classList.remove("is-open");
         const more = this.root.querySelector<HTMLElement>('.annot-fab-pill[data-action="mobile-props"]');
         if (more) more.classList.toggle("is-open", this.mobileSheetOpen);
     }
@@ -5346,7 +5388,8 @@ export class AnnotEditor {
             class: "annot-crop-box",
         }));
 
-        const dot = 6 / zoom;
+        // 四角半径与普通标注的端点一致：标记点基准半径 9 × 0.52 ≈ 4.68
+        const dot = (9 * 0.52) / zoom;
         const bar = 4 / zoom;
         const barLength = 18 / zoom;
         const centers: Record<CropHandle, Point> = {
@@ -5361,15 +5404,16 @@ export class AnnotEditor {
         };
         for (const handle of CROP_HANDLES) {
             const center = centers[handle];
+            // 与标注对象的控制点同一套视觉：面板底色 + 主题强调色描边，不再加投影
             const common: Record<string, string | number> = {
-                fill: "#ffffff",
-                stroke: "rgba(0, 0, 0, .26)",
-                "stroke-width": 1 / zoom,
+                fill: "var(--annot-panel)",
+                stroke: "var(--annot-accent)",
+                "stroke-width": 1.5 / zoom,
                 "pointer-events": "all",
                 "data-crop-handle": handle,
                 "data-crop-cx": center.x,
                 "data-crop-cy": center.y,
-                style: `filter:drop-shadow(0 1px 2px rgba(32,45,62,.35));cursor:${cropCursor(handle)}`,
+                style: `cursor:${cropCursor(handle)}`,
             };
             if (handle.length === 2) {
                 // 四角：小圆点
@@ -5390,8 +5434,8 @@ export class AnnotEditor {
 
         // 框上方的确认 / 取消
         const buttons = this.cropButtonPoints(box);
-        this.appendCropButton(layer, buttons.apply, buttons.radius, "apply", "#22C55E", CROP_CHECK_PATH, zoom);
-        this.appendCropButton(layer, buttons.cancel, buttons.radius, "cancel", "#EF4444", CROP_CROSS_PATH, zoom);
+        this.appendCropButton(layer, buttons.apply, buttons.radius, "apply", "#3575f0", CROP_CHECK_PATHS, zoom);
+        this.appendCropButton(layer, buttons.cancel, buttons.radius, "cancel", "#ffffff", CROP_CROSS_PATHS, zoom);
     }
 
     /** ✓ / ✕ 的圆心：优先放框外上方，顶到画布边就改放框内顶部 */
@@ -5411,27 +5455,35 @@ export class AnnotEditor {
 
     private appendCropButton(
         layer: SVGGElement, center: Point, radius: number,
-        action: "apply" | "cancel", color: string, icon: string, zoom: number,
+        action: "apply" | "cancel", color: string, icon: string[], zoom: number,
     ): void {
         const group = svgEl("g", {
             "data-crop-action": action, "pointer-events": "all", style: "cursor:pointer",
             "data-crop-cx": center.x, "data-crop-cy": center.y, "data-crop-r": radius,
         });
+        // 实心圆底 + 白色图标：确认用插件自有蓝 #3575f0（不跟随思源主题），取消用白底深色图标
         group.append(svgEl("circle", {
             cx: center.x, cy: center.y, r: radius, fill: color,
-            stroke: "rgba(255, 255, 255, .92)", "stroke-width": 1.6 / zoom,
-            style: "filter:drop-shadow(0 2px 5px rgba(15,23,42,.35))",
-        }));
-        const scale = (radius * 2) / 24;
-        group.append(svgEl("path", {
-            d: icon,
-            fill: "none",
-            stroke: "#ffffff",
-            "stroke-width": 2.6,
-            "stroke-linecap": "round",
-            "stroke-linejoin": "round",
+            stroke: action === "cancel" ? "rgba(15,23,42,.18)" : "none",
+            "stroke-width": 1 / zoom,
             "pointer-events": "none",
-            transform: `translate(${center.x - 12 * scale} ${center.y - 12 * scale}) scale(${scale})`,
+        }));
+        // 原稿自带一圈圆环，环的外径就是图标边界。
+        // 取圆底直径的 74%：留出一圈呼吸位，贴到 90% 以上会像两个圆叠在一起
+        const scale = (radius * 2 * 0.74) / CROP_CHECK_VIEWBOX;
+        const iconGroup = svgEl("g", {
+            "pointer-events": "none",
+            transform: `translate(${center.x - (CROP_CHECK_VIEWBOX / 2) * scale} ${
+                center.y - (CROP_CHECK_VIEWBOX / 2) * scale}) scale(${scale})`,
+            style: `color:${action === "apply" ? "#ffffff" : "#1f2329"}`,
+        });
+        for (const d of icon) {
+            iconGroup.append(svgEl("path", {d, fill: "currentColor"}));
+        }
+        group.append(iconGroup);
+        // 透明热区：整颗圆都能点中
+        group.append(svgEl("circle", {
+            cx: center.x, cy: center.y, r: radius, fill: "transparent",
         }));
         layer.append(group);
     }
@@ -5957,9 +6009,9 @@ export class AnnotEditor {
             ? (target.prop === "textStrokeColor" ? "文本描边颜色"
                 : target.prop === "textBgColor" ? "文本背景颜色" : "对象颜色")
             : target.kind === "extend-bg" ? "画布底色" : "自定义颜色";
-        // 「保存到预设 + 颜色预设」不只在改当前色时出现：
-        // 文本描边、文本背景、对象颜色这些专属取色同样需要，否则每次都得重新调
-        const withSaved = target.kind !== "extend-bg";
+        // 「保存到预设 + 颜色预设」在所有取色弹窗里都给：
+        // 顶栏主色、文本描边/背景、对象颜色、扩展画布的底色，各自有独立的一套
+        const withSaved = true;
         return `
             <div class="annot-color-pop__head"><span>${title}</span>
                 <button type="button" class="annot-icon-btn" data-action="color-pop-close"
@@ -6005,10 +6057,15 @@ export class AnnotEditor {
             }
             this.syncColorPresetActive();
         } else {
+            // 记进底色那套预设的 custom，否则保存时会退回到别的颜色
+            const next = setCustomColor(this.extendColorState, hex);
+            this.extendColorState = next;
+            if (commit) saveColorPresets(next, "extend");
             this.extendState.custom1 = hex;
             this.extendState.slot = "custom1";
             if (commit) saveExtendState(this.extendState);
             this.syncExtendPanel();
+            this.syncColorPresetActive();
         }
     }
 
@@ -6096,20 +6153,34 @@ export class AnnotEditor {
         pop.style.visibility = "";
     }
 
-    /** 文本描边与背景走独立那套预设，其余（顶栏球、对象颜色）走主套 */
-    private usesTextColorPresets(): boolean {
+    /** 当前取色弹窗属于哪一套预设：顶栏主套 / 文本描边那套 / 扩展底色那套 */
+    private activeColorScope(): "main" | "text" | "extend" {
         const t = this.colorPopTarget;
-        return t?.kind === "prop" && (t.prop === "textStrokeColor" || t.prop === "textBgColor");
+        if (!t) return "main";
+        if (t.kind === "extend-bg") return "extend";
+        if (t.kind === "prop" && (t.prop === "textStrokeColor" || t.prop === "textBgColor")) return "text";
+        return "main";
+    }
+
+    private usesTextColorPresets(): boolean {
+        return this.activeColorScope() === "text";
     }
 
     private activeColorState(): ColorPresetState {
-        return this.usesTextColorPresets() ? this.textColorState : this.colorState;
+        const scope = this.activeColorScope();
+        if (scope === "text") return this.textColorState;
+        if (scope === "extend") return this.extendColorState;
+        return this.colorState;
     }
 
     private setActiveColorState(next: ColorPresetState): void {
-        if (this.usesTextColorPresets()) {
+        const scope = this.activeColorScope();
+        if (scope === "text") {
             this.textColorState = next;
             saveColorPresets(next, "text");
+        } else if (scope === "extend") {
+            this.extendColorState = next;
+            saveColorPresets(next, "extend");
         } else {
             this.colorState = next;
             saveColorPresets(next);
@@ -7073,7 +7144,8 @@ export class AnnotEditor {
                     data-action="line-round" aria-pressed="${round}"
                     title="${round ? "圆头收口" : "方头收口"}：点了切换线端是否圆润">圆线</button>`;
         } else if (this.cropMode) {
-            html = `<span class="annot-context__hint">在图上拖出保留区域，回车确认</span>`;
+            // 裁剪没有任何可调参数：悬浮条只留左侧常驻两颗，不再挂提示文字
+            html = "";
         } else if (this.lastCanvasOp && /^(rotate|flip)/.test(this.lastCanvasOp)) {
             html = `<span class="annot-context__hint">旋转角度 90°</span>` +
                 `<button type="button" class="annot-context__arrow" data-canvas-op="rotate-ccw">向左 90°</button>` +
@@ -7083,7 +7155,7 @@ export class AnnotEditor {
         // 顺便避免悬浮条被撑得比窗口还宽。分割线也只在真有参数时才出现。
         // 三区：常驻工具 | 工具名称 | 该工具的参数。两处都用 1px 竖线隔开，
         // 名称是这一栏的一级标题，参数是它的子项。
-        const nameBlock = TOOL_NAME[type]
+        const nameBlock = !this.cropMode && TOOL_NAME[type]
             ? `<span class="annot-context__name">${TOOL_NAME[type]}</span>`
             : "";
         const rest = (nameBlock || html) && this.selectedIds.length < 2
@@ -8319,8 +8391,16 @@ export class AnnotEditor {
         // 裁剪时右侧栏换成裁剪面板（比例 / 尺寸 / 应用），平时显示对象列表
         const panel = this.root?.querySelector<HTMLElement>('[data-role="crop-side"]');
         const sidebar = this.root?.querySelector<HTMLElement>('[data-role="sidebar"]');
+        // 右侧只有一格位置：裁剪面板、扩展面板、对象列表三者轮流占，谁开着谁占
         if (panel) panel.hidden = !this.cropMode;
-        if (sidebar) sidebar.hidden = this.cropMode;
+        const extendPanel = this.root?.querySelector<HTMLElement>('[data-role="extend-pop"]');
+        if (extendPanel) {
+            extendPanel.hidden = !this.extendMode;
+            // 移动端侧栏是抽屉（靠 is-open 才滑出来），扩展面板也得挂上这个类，否则点了没反应
+            extendPanel.classList.toggle("is-open", this.extendMode);
+        }
+        // 右侧只有一格：裁剪面板 / 扩展面板 / 对象列表，三选一
+        if (sidebar) sidebar.hidden = this.cropMode || this.extendMode;
         const bar = panel;
         if (!bar) return;
         // 拖拽方向可能是反的，显示与可用性判断都要用规范化后的正宽高
@@ -8383,15 +8463,24 @@ export class AnnotEditor {
     private toggleExtend(force?: boolean): void {
         const panel = this.root?.querySelector<HTMLElement>('[data-role="extend-pop"]');
         if (!panel) return;
-        const next = force ?? panel.hidden;
+        const next = force ?? !this.extendMode;
+        this.extendMode = next;
         panel.hidden = !next;
         if (!next) {
             this.stopPickColor();
+            // 关掉也要重算：右侧那一格 + 移动端那两条栏，漏一样界面就停在打开时的样子
+            this.updateCropBar();
+            this.renderMobileStyle();
+            this.renderMobileTopbar();
             return;
         }
         this.finishTextEdit();
         this.cancelCrop();
         this.syncExtendPanel();
+        // 状态变了：右侧那一格、移动端底部外观栏、移动端顶部栏都要跟着重算
+        this.updateCropBar();
+        this.renderMobileStyle();
+        this.renderMobileTopbar();
         const input = panel.querySelector<HTMLInputElement>('[data-role="extend-margin"]');
         if (input) window.setTimeout(() => input.select(), 0);
     }
