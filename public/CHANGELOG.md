@@ -2,7 +2,7 @@
 
 ## 1.4.6 · 2026-11-29
 
-- 修复：保存后双击图片查看空白的问题。
+- 修复：[保存后双击图片查看空白的问题](https://github.com/Clymer-git/siyuan-plugin-annotate/issues/5)。
 
 ## 1.4.5 · 2026-11-29
 
