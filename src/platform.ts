@@ -370,22 +370,45 @@ export async function replaceBlockImage(
 }
 
 /**
- * 覆盖同名资源之后，让正文里的图片立刻重新加载（v0.10.5 的做法，v0.10.11 恢复）。
+ * 覆盖同名资源之后，让正文里的图片立刻重新加载。
  *
- * 只给 img.src 加一个缓存串：data-src、笔记内容、图片宽度、图注、块属性全都不动，
- * 所以图片和文字在同一段里也绝对安全。
+ * 关键点：**不能给 src 加 `?v=` 之类的缓存串**。
+ * 思源双击看图时靠 `src.endsWith(资源路径)` 反查当前图片
+ * （app/src/protyle/preview/image.ts），src 一旦带后缀就匹配不上，查看器会显示空白，
+ * 只有重开文档才恢复 —— 这就是之前那个「保存后双击看图空白」的根因。
  *
- * 已知代价：src 带上 `?v=` 之后，思源双击看图时用 `src.endsWith(资源路径)` 定位会失败
- * （app/src/protyle/preview/image.ts:29），查看器可能显示空白。这一点已与用户确认，
- * 现阶段优先保证「保存后正文立刻刷新、且不产生新资源」。
+ * 正确做法：先用 `fetch(..., {cache: "reload"})` 把覆盖后的文件重新灌进 HTTP 缓存，
+ * 再把 img 的 src / data-src 重新指向同一个原始路径。URL 不变，缓存是新的，
+ * 既立刻刷新又不破坏思源的图片定位。参考 siyuan-plugin-imgReEditor 的 assetImageRefresh.ts。
  */
-export function refreshImageSrc(assetPath: string): void {
+export async function refreshImageSrc(assetPath: string): Promise<void> {
     if (typeof document === "undefined" || !assetPath) return;
-    const stamp = `?v=${Date.now()}`;
-    document.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
-        const current = normalizeAssetPath(img.getAttribute("data-src") || "");
-        if (current !== assetPath) return;
-        const raw = img.getAttribute("src") || img.getAttribute("data-src") || assetPath;
-        img.setAttribute("src", `${raw.split("?")[0]}${stamp}`);
-    });
+    const clean = assetPath.split("?")[0];
+    const images = [...document.querySelectorAll<HTMLImageElement>("img[data-src]")]
+        .filter((img) => normalizeAssetPath(img.getAttribute("data-src") || "") === clean);
+    if (!images.length) return;
+    // 记下刷新前的 src：若期间用户换了图，就不要覆盖他的改动
+    const snapshots = images.map((image) => ({image, src: image.getAttribute("src")}));
+
+    try {
+        // 重新拉一次原始 URL，让 HTTP 缓存拿到覆盖后的新内容。
+        // 资源路径通常是不带前导斜杠的 `assets/xxx.png`，fetch 时补成绝对路径，
+        // 免得相对当前编辑器所在的路由解析跑到别处去。
+        const url = clean.startsWith("/") ? clean : `/${clean}`;
+        const response = await fetch(url, {cache: "reload"});
+        if (response.ok) await response.arrayBuffer();
+    } catch (error) {
+        // 资源已经写成功了，刷新预览失败不该反过来把保存判成失败
+        console.warn("刷新图片缓存失败", clean, error);
+    }
+
+    for (const {image, src} of snapshots) {
+        if (image.getAttribute("src") !== src) continue;
+        // 关键：src 已经是这个值时，「赋值同一个值」浏览器不会重新拉图（内存里那份还是旧的）。
+        // 截图刚插入的图片正好是这种情况（src 本来就没带后缀），表现为「双击看图空白」。
+        // 先把 src 摘掉、再挂回去，才算一次真正的重新加载。
+        if (src === clean) image.removeAttribute("src");
+        image.setAttribute("data-src", clean);
+        image.setAttribute("src", clean);
+    }
 }

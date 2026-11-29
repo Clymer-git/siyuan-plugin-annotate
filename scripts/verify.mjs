@@ -164,8 +164,11 @@ check("旧版 -annot.svg 仍可只读打开（升级兼容）", js.includes("par
 check("保存时覆盖笔记正在引用的同一个资源（不产生新文件、不改笔记内容）",
     js.includes("data/${assetPath}") && !js.includes("-annot-${hash}.png") &&
     !js.includes("cleanupOldProducts") && !js.includes("contentHash"));
-check("保存后只给 img.src 加缓存串刷新，不碰 srcset",
-    js.includes("?v=${Date.now()}") && js.includes('img.setAttribute("src"') &&
+check("保存后靠 fetch(cache:reload) 刷新，src 保持原始路径；同值时先摘掉再挂回强制重载",
+    /fetch\(url, \{ ?cache: "reload" ?\}\)/.test(js) &&
+    js.includes('image.setAttribute("src", clean)') &&
+    js.includes('image.removeAttribute("src")') &&
+    !js.includes("?v=${Date.now()}") &&
     !js.includes('setAttribute("srcset"'));
 check("非 PNG 且独占一段时首次换成固定 -annot.png，之后一直覆盖它",
     js.includes("}-annot.png`") && js.includes("replaceBlockImage"));
