@@ -18,7 +18,10 @@ await cp(publicDir, distDir, {recursive: true});
 
 // 文档与许可证以仓库根目录为唯一来源：public/ 里的旧副本会在这一步被覆盖。
 // AGPL 要求随每一份分发附带许可证全文，所以 LICENSE 必须进包。
-for (const name of ["README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]) {
+for (const name of [
+    "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
+    "README_en.md", "CHANGELOG_en.md", "THIRD-PARTY-NOTICES_en.md",
+]) {
     await copyFile(path.join(root, name), path.join(distDir, name));
 }
 
