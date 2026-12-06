@@ -14,6 +14,7 @@
  */
 
 import {Plugin, getFrontend, showMessage} from "siyuan";
+import {setI18n, tr} from "./i18n";
 import {readImageTarget, supportsFrontend, type ImageTarget} from "./platform";
 import {AnnotEditor, THEME_STORAGE_KEY} from "./editor/AnnotEditor";
 import {DocumentPreview} from "./editor/preview";
@@ -31,6 +32,8 @@ export default class AnnotatePlugin extends Plugin {
     private quickEntry: QuickEntry | null = null;
 
     async onload(): Promise<void> {
+        // 底层模块（platform / persistence）抛错时也要用当前语言包
+        setI18n(this.i18n as Record<string, unknown> | undefined);
         // 先把上次存下的配置读回来（工作空间 data/storage/petal/…/data.json），
         // 再让编辑器等模块开始工作 —— 否则它们读到的还是空缓存。
         try {
@@ -168,7 +171,7 @@ export default class AnnotatePlugin extends Plugin {
             });
         } catch (error) {
             this.editor = null;
-            showMessage("勾画阁·猫抓：编辑器打开失败，请查看控制台", 5000, "error");
+            showMessage(tr("err.editorOpen", "勾画阁·猫抓：编辑器打开失败，请查看控制台"), 5000, "error");
             // 只在真正异常时输出，正常反复开合不会污染控制台
             console.error("[siyuan-plugin-annotate] openEditor failed", error);
         }

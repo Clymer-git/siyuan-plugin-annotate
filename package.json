@@ -1,11 +1,11 @@
 {
   "name": "siyuan-plugin-annotate",
-  "version": "1.4.6",
+  "version": "1.5.0",
   "private": true,
   "description": "思源笔记图片标注插件 —— PNG 内嵌工程数据、可反复二次编辑",
   "type": "module",
   "author": "Clymer-git",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "url": "https://github.com/Clymer-git/siyuan-plugin-annotate",
   "repository": {
     "type": "git",

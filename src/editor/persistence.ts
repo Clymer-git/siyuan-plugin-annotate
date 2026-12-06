@@ -10,6 +10,7 @@
  */
 
 import {getFileBlob, uploadAsset} from "../platform";
+import {tr} from "../i18n";
 import {createCanvas} from "./canvas";
 import {inlineFontVars} from "./fonts";
 import {
@@ -127,7 +128,7 @@ export async function exportFlatPng(
     output.width = width;
     output.height = height;
     const ctx = output.getContext("2d");
-    if (!ctx) throw new Error("当前环境不支持 Canvas，无法导出图片");
+    if (!ctx) throw new Error(tr("err.canvasExport", "当前环境不支持 Canvas，无法导出图片"));
 
     // 0) 画布底色（扩展出来的留白用；透明时跳过）
     if (canvas.background) {
@@ -160,7 +161,7 @@ export async function exportFlatPng(
         const image = new Image();
         await new Promise<void>((resolve, reject) => {
             image.onload = () => resolve();
-            image.onerror = () => reject(new Error("标注合成失败"));
+            image.onerror = () => reject(new Error(tr("err.compose", "标注合成失败")));
             image.src = svgUrl;
         });
         ctx.drawImage(image, 0, 0, width, height);
@@ -169,7 +170,7 @@ export async function exportFlatPng(
     }
 
     return await new Promise<Blob>((resolve, reject) => {
-        output.toBlob((blob) => blob ? resolve(blob) : reject(new Error("PNG 生成失败")), "image/png");
+        output.toBlob((blob) => blob ? resolve(blob) : reject(new Error(tr("err.png", "PNG 生成失败"))), "image/png");
     });
 }
 
@@ -189,7 +190,7 @@ export async function flattenBaseImage(
     output.width = width;
     output.height = height;
     const ctx = output.getContext("2d");
-    if (!ctx) throw new Error("当前环境不支持 Canvas，无法应用旋转/裁切");
+    if (!ctx) throw new Error(tr("err.canvasTransform", "当前环境不支持 Canvas，无法应用旋转/裁切"));
     if (canvas.background) {
         ctx.fillStyle = canvas.background;
         ctx.fillRect(0, 0, width, height);
@@ -199,7 +200,7 @@ export async function flattenBaseImage(
     ctx.drawImage(baseImage, 0, 0, canvas.naturalWidth || width, canvas.naturalHeight || height);
     if (typeof ctx.setTransform === "function") ctx.setTransform(1, 0, 0, 1, 0, 0);
     return await new Promise<Blob>((resolve, reject) => {
-        output.toBlob((blob) => blob ? resolve(blob) : reject(new Error("PNG 生成失败")), "image/png");
+        output.toBlob((blob) => blob ? resolve(blob) : reject(new Error(tr("err.png", "PNG 生成失败"))), "image/png");
     });
 }
 

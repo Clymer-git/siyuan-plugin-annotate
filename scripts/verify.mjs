@@ -47,7 +47,10 @@ const isDeliverable = path.basename(target) !== "dist";
 check("插件目录名与 name 一致",
     !isDeliverable || path.basename(target) === manifest.name, path.basename(target));
 const displayNames = Object.values(manifest.displayName ?? {});
-check("displayName 全部为「勾画阁·猫抓」", displayNames.length > 0 && displayNames.every((v) => v === "勾画阁·猫抓"), JSON.stringify(displayNames));
+check("displayName 中文为「勾画阁·猫抓」，英文为「Annotate」",
+    displayNames.length > 0 &&
+    displayNames.includes("勾画阁·猫抓") &&
+    displayNames.includes("Annotate"), JSON.stringify(displayNames));
 check("frontends 同时声明桌面端与移动端",
     Array.isArray(manifest.frontends) &&
     manifest.frontends.includes("desktop") &&
@@ -419,7 +422,9 @@ check("输入文字不做反色，只让细框反色、光标按位置挑黑白"
     !/\.annot-root textarea\.annot-text-editor\s*\{[^}]*mix-blend-mode/.test(css) &&
     js.includes("contrastInk") && js.includes("caretColor"));
 check("输入框没有任何占位提示（只有光标）",
-    /::placeholder\s*\{[^}]*color:[ ]*transparent/.test(css) && !js.includes("placeholder"));
+    /::placeholder\s*\{[^}]*color:[ ]*transparent/.test(css) &&
+    // 只看有没有真的给输入框设占位文案；i18n 反查表里遍历属性名不算
+    !/placeholder\s*=/.test(js));
 check("输入框允许按画布宽度自动换行（不再锁成单行）",
     js.includes('wrap = "soft"') && /white-space:[ ]*pre-wrap/.test(css));
 check("文字自动换行独立成模块（排版与会话解耦）",
@@ -487,9 +492,10 @@ for (const rel of await listFiles(target)) {
 check("PC 绘图工具移到左侧竖栏，顶部只放通用属性（含线条样式）；「属性」二字已去掉",
     js.includes("annot-imagebar__tools") && js.includes('"group-lines"') &&
     !js.includes("annot-toolbar__label") && css.includes(".annot-imagebar__sep"));
-check("顶栏五个分组都带小标题（颜色 / 粗细 / 线型 / 填充 / 字号）",
-    ["颜色", "粗细", "线型", "填充", "字号"].every((label) =>
-        js.includes(`<span class="annot-group__label">${label}</span>`)));
+check("顶栏五个分组都带小标题，文案走 i18n（颜色 / 粗细 / 线型 / 填充 / 字号）",
+    ["group.color", "group.width", "group.lineStyle", "group.fill", "group.fontSize"].every((key) =>
+        js.includes(`"${key}"`)) &&
+    (js.match(/annot-group__label/g) || []).length >= 5);
 check("画布悬浮条按工具显示参数，箭头有类型下拉 + 端点图标 + 圆线开关",
     js.includes("renderContextBar") && js.includes("arrow-type-toggle") && js.includes("arrow-picker-toggle") &&
     ["rhombus", "classic", "basic", "open", "circle"].every((k) => js.includes(k)) &&
@@ -652,9 +658,8 @@ check("端点的显示顺序是 无 → 基础 → 燕尾 → 开放 → 菱形 
     })(), "顺序不对");
 check("默认箭头仍是「经典」（排序只影响显示，不改默认外观）",
     js.includes('arrowStyle: "classic"'));
-check("箭头悬浮条的圆润开关改叫「圆线」，与画线用同一个词",
-    js.includes('title="线端与折角是否圆润：开了是圆线，关掉是方头尖角">圆线</button>') &&
-    !js.includes("箭头端点与折角是否圆润"));
+check("箭头悬浮条的圆润开关改叫「圆线」，且文案走 i18n",
+    js.includes('tip.roundedSquare') && !js.includes("箭头端点与折角是否圆润"));
 check("线宽 / 填充 / 字号各多一档，最后一档更粗 / 更实 / 更大",
     js.includes("lineWidths: [2, 4, 8, 14]") &&
     js.includes("fillOpacities: [0, 0.15, 0.5, 0.85]") &&
@@ -765,7 +770,7 @@ check("序号文字按格式显示，多字符时字号自动收小（不撑出�
     /formatNumber\(n\.number,/.test(js) && js.includes("numberTextScale(badgeText)"));
 check("序号也参与「圆线」开关与属性面板标签",
     /setArrowRounded\(enabled\)[\s\S]{0,260}?=== "number"/.test(js) &&
-    js.includes("序号 ${formatNumber("));
+    js.includes("obj.numberPrefix"));
 check("v1.2.0-alpha.7：手机端编号 / 样式 / 端点都在顶部悬浮栏（不再挤在第二行）",
     js.includes('"numberFormat"') && js.includes('"numberTip"') && js.includes('"numberBubble"') &&
     js.includes('number-leader-toggle') && js.includes('number-round-toggle') &&
@@ -808,7 +813,7 @@ check("全屏按钮样式：贴住「保存」右侧，全屏时高亮",
 // ---- v0.17.0：分割线按需 / 序号下拉 / 全屏遮挡 ----
 check("悬浮条分三区：常驻工具 | 工具名称 | 参数，两处 1px 竖线（1.4.2-alpha.1）",
     (js.match(/annot-context__sep/g) || []).length >= 2 &&
-    /const nameBlock = !this\.cropMode && TOOL_NAME\[type\]/.test(js) &&
+    /toolLabel = TOOL_NAME\[type\] \? this\.t\(`tool\.\$\{type\}`/.test(js) &&
     /bar\.innerHTML = base \+ alignPanel \+ rest;/.test(js));
 check("平移工具不再显示提示文字，与「选择」一样只留两颗常驻按钮",
     /if \(this\.activeTool === "pan"\) \{[\s\S]{0,200}?html = "";/.test(js) &&
@@ -1209,6 +1214,10 @@ check("1.4.0-alpha.71：箭头与尺寸线的圆形端点手柄也用 dotSizes�
     (srcShapes2.match(/makeHandle\("(start|end)",[^)]*"circle", dotSizes\)/g) || []).length >= 4 &&
     !/makeHandle\("(start|end)",[^)]*"circle", sizes\)/.test(srcShapes2));
 
+check("折线顶点控制点与矩形角点同档（都用 dotSizes，不传 sizes）",
+    srcShapes2.includes('makeHandle(`point:${i}`, p, zoom, "circle", dotSizes)') &&
+    !srcShapes2.includes('makeHandle(`point:${i}`, p, zoom, "circle", sizes)'));
+
 check("1.4.0-alpha.70：端点控制点统一到文本档（0.52），界线控制点贴回端点",
     srcShapes2.includes("sizes.radius * 0.52") &&
     srcShapes2.includes("const gap = 0;") &&
@@ -1293,7 +1302,7 @@ check("v0.24.0：抽屉顶部有抓手横条，拖动时去掉过渡让面板跟
 
 check("v0.24.0：抓手只在移动端渲染，拖过「抽屉高 1/4」就收起",
     srcEditor2.includes("bindMobileDrawer") &&
-    /this\.reorderObjects\(fromId, toId\),[\s\S]{0,80}?\{mobile: this\.mobile\}/.test(srcEditor2) &&
+    /this\.reorderObjects\(fromId, toId\),[\s\S]{0,120}?\{mobile: this\.mobile/.test(srcEditor2) &&
     /const threshold = Math\.min\(96, height \* 0\.25\)/.test(srcEditor2) &&
     /if \(dy > threshold\) \{[\s\S]{0,160}?this\.mobileSheetOpen = false;/.test(srcEditor2));
 

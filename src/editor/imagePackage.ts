@@ -16,6 +16,7 @@
  */
 
 import type {AnnotScene} from "../types";
+import {tr} from "../i18n";
 
 /** tEXt 块的关键字；普通图片没有这个块，就按未编辑过的图片处理 */
 export const PACKAGE_KEY = "siyuan-plugin-annotate";
@@ -133,7 +134,7 @@ export function hasPackage(bytes: Uint8Array): boolean {
  * CRC 按 PNG 规范覆盖「块类型 + 块数据」，写错会导致整张图打不开。
  */
 export function writePackage(png: Uint8Array, data: ImagePackage): Uint8Array {
-    if (!isPng(png)) throw new Error("不是有效的 PNG，无法写入编辑数据");
+    if (!isPng(png)) throw new Error(tr("err.notPng", "不是有效的 PNG，无法写入编辑数据"));
 
     const kept = chunksOf(png)
         .filter((chunk) => !(chunk.type === "tEXt" && isOurTextChunk(png, chunk)))

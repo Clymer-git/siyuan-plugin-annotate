@@ -2,7 +2,7 @@
   "name": "siyuan-plugin-annotate",
   "author": "Clymer-git",
   "url": "https://github.com/Clymer-git/siyuan-plugin-annotate",
-  "version": "1.4.6",
+  "version": "1.5.0",
   "minAppVersion": "3.0.12",
   "kernels": [
     "all"
@@ -19,7 +19,7 @@
   "displayName": {
     "default": "勾画阁·猫抓",
     "zh-CN": "勾画阁·猫抓",
-    "en": "勾画阁·猫抓"
+    "en": "Annotate"
   },
   "description": {
     "default": "在思源笔记里给图片画箭头、序号、文字、形状、马赛克与模糊，还能旋转、翻转、裁剪；保存后覆盖原图，一张 PNG 既是成品也是可继续编辑的工程，不产生多余资源。",
@@ -30,7 +30,8 @@
   "preview": "preview.png",
   "readme": {
     "default": "README.md",
-    "zh-CN": "README.md"
+    "zh-CN": "README.md",
+    "en": "README_en.md"
   },
   "keywords": [
     "图片",

@@ -8,6 +8,8 @@
  * - kernel/apicontract/file.go      /api/file/getFile、/api/file/putFile
  */
 
+import {tr} from "./i18n";
+
 /** 桌面端（含浏览器桌面版）：用鼠标 + 多栏布局 */
 export function isDesktopFrontend(frontend: string): boolean {
     return frontend === "desktop" || frontend === "desktop-window" || frontend === "browser-desktop";
@@ -209,11 +211,12 @@ export async function getFileBlob(path: string): Promise<Blob> {
         body: JSON.stringify({path}),
     });
     if (!response.ok) {
-        throw new Error(`读取文件失败：${path}（HTTP ${response.status}）`);
+        throw new Error(tr("err.readFile", "读取文件失败：{path}（HTTP {status}）",
+            {path, status: response.status}));
     }
     const blob = await response.blob();
     if (!blob || blob.size === 0) {
-        throw new Error(`文件为空：${path}`);
+        throw new Error(tr("err.emptyFile", "文件为空：{path}", {path}));
     }
     return blob;
 }
@@ -227,7 +230,8 @@ export async function putFile(path: string, file: Blob, fileName: string): Promi
     form.append("file", file, fileName);
     const response = await fetch("/api/file/putFile", {method: "POST", body: form});
     if (!response.ok) {
-        throw new Error(`写入文件失败：${path}（HTTP ${response.status}）`);
+        throw new Error(tr("err.writeFile", "写入文件失败：{path}（HTTP {status}）",
+            {path, status: response.status}));
     }
 }
 
@@ -260,7 +264,8 @@ export async function removeFile(path: string): Promise<void> {
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({path}),
     });
-    if (!response.ok) throw new Error(`删除文件失败：${path}（HTTP ${response.status}）`);
+    if (!response.ok) throw new Error(tr("err.deleteFile", "删除文件失败：{path}（HTTP {status}）",
+        {path, status: response.status}));
 }
 
 /** 用 /upload 上传资源，返回 assets/xxx 路径（内核与 /api/asset/upload 等价） */export async function uploadAsset(file: Blob, fileName: string, docId?: string): Promise<string> {
@@ -271,7 +276,7 @@ export async function removeFile(path: string): Promise<void> {
     const result = await response.json();
     const succMap = result?.data?.succMap as Record<string, string> | undefined;
     const found = succMap?.[fileName] ?? Object.values(succMap ?? {})[0];
-    if (!found) throw new Error("上传图片失败：内核未返回资源路径");
+    if (!found) throw new Error(tr("err.uploadAsset", "上传图片失败：内核未返回资源路径"));
     return found;
 }
 
@@ -300,10 +305,11 @@ async function setBlockAttrs(blockId: string, attrs: BlockAttrs): Promise<void> 
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({id: blockId, attrs}),
     });
-    if (!response.ok) throw new Error(`写回块属性失败（HTTP ${response.status}）`);
+    if (!response.ok) throw new Error(tr("err.blockAttrs", "写回块属性失败（HTTP {status}）",
+        {status: response.status}));
     const result = await response.json();
     if (result && typeof result.code === "number" && result.code !== 0) {
-        throw new Error(result.msg || "写回块属性失败");
+        throw new Error(result.msg || tr("err.blockAttrsBare", "写回块属性失败"));
     }
 }
 
@@ -351,11 +357,11 @@ export async function replaceBlockImage(
         body: JSON.stringify({id: blockId, dataType: "markdown", data}),
     });
     if (!response.ok) {
-        throw new Error(`更新笔记图片失败（HTTP ${response.status}）`);
+        throw new Error(tr("err.updateBlock", "更新笔记图片失败（HTTP {status}）", {status: response.status}));
     }
     const result = await response.json();
     if (result && typeof result.code === "number" && result.code !== 0) {
-        throw new Error(result.msg || "更新笔记图片失败");
+        throw new Error(result.msg || tr("err.updateBlockBare", "更新笔记图片失败"));
     }
 
     // 块属性丢了就补回去；补失败不影响图片本身，只是少了个对齐方式

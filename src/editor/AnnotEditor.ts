@@ -10,6 +10,7 @@
  */
 
 import {Dialog, showMessage} from "siyuan";
+import {setI18n} from "../i18n";
 import {applyTheme, watchTheme, type ThemePreference} from "./theme";
 import {EditorHistory, type EditorSnapshot} from "./history";
 import {SVG_NS, distance, midpoint, svgEl} from "./geometry";
@@ -718,6 +719,8 @@ export class AnnotEditor {
         this.scene = createEmptyScene(options.target.blockId, options.target.assetPath);
         this.history = new EditorHistory({objects: this.scene.objects, canvas: this.scene.canvas});
         this.i18n = options.i18n ?? {};
+        // 底层模块（platform / persistence / imagePackage）抛错时也要用同一份语言包
+        setI18n(this.i18n as Record<string, unknown>);
         this.onClosed = options.onClosed;
         this.open(options.target);
     }
@@ -800,43 +803,60 @@ export class AnnotEditor {
 
         // 左侧竖栏只放「画东西」的工具：选择与平移常驻在画布上方的悬浮条最左侧，
         // 这里若再放一份，两处状态会各说各话（而且用户明确要求从这里移走）
-        const toolButtons = TOOL_ITEMS.filter((item) => item.tool !== "select").map((item) => `
+        const toolButtons = TOOL_ITEMS.filter((item) => item.tool !== "select").map((item) => {
+            const name = this.t(`tool.${item.tool}`, item.label);
+            return `
             <button type="button" class="annot-icon-button" data-tool="${item.tool}"
-                title="${item.label}（${item.key.toUpperCase()}）" aria-label="${item.label}">${TOOL_ICONS[item.tool]}</button>`).join("");
+                title="${name}（${item.key.toUpperCase()}）" aria-label="${name}">${TOOL_ICONS[item.tool]}</button>`;
+        }).join("");
 
         const canvasButtons = CANVAS_BUTTONS.map((item) => `
             <button type="button" class="annot-icon-button" data-canvas-op="${item.op}"
-                title="${item.hint}" aria-label="${item.label}">${item.icon}</button>`).join("");
+                title="${this.t(`canvas.hint.${item.op}`, item.hint)}"
+                aria-label="${this.t(`canvas.label.${item.op}`, item.label)}">${item.icon}</button>`).join("");
 
         // 手机上的工具按钮要带文字标签：只有图标时「马赛克 / 模糊 / 高亮」太难分辨
-        const mobileToolButton = (item: {tool: ToolType; label: string}): string => `
+        const mobileToolButton = (item: {tool: ToolType; label: string}): string => {
+            // 移动端按钮只有 54px 宽，英文全称会被省略号截掉，先找短名键，没有再回退全名
+            const name = this.t(`tool.${item.tool}Short`, this.t(`tool.${item.tool}`, item.label));
+            return `
             <button type="button" class="annot-mobile-tool" data-tool="${item.tool}"
-                title="${item.label}" aria-label="${item.label}">
+                title="${name}" aria-label="${name}">
                 <span class="annot-mobile-tool__icon">${TOOL_ICONS[item.tool]}</span>
-                <span class="annot-mobile-tool__label">${item.label}</span>
+                <span class="annot-mobile-tool__label">${name}</span>
             </button>`;
+        };
         // 「选择」固定在左侧不参与滚动：画完一笔想改选/挪动时，不用先把工具栏滑回去
         // 「选择」已经变成左下角的圆钮，工具条里只放真正画东西的工具
         const mobileToolButtons = TOOL_ITEMS.filter((item) => item.tool !== "select")
             .map(mobileToolButton).join("");
-        const mobileCanvasButtons = CANVAS_BUTTONS.map((item) => `
+        const mobileCanvasButtons = CANVAS_BUTTONS.map((item) => {
+            const name = this.t(`canvas.label.${item.op}`, item.label);
+            return `
             <button type="button" class="annot-mobile-tool" data-canvas-op="${item.op}"
-                title="${item.hint}" aria-label="${item.label}">
+                title="${this.t(`canvas.hint.${item.op}`, item.hint)}" aria-label="${name}">
                 <span class="annot-mobile-tool__icon">${item.icon}</span>
-                <span class="annot-mobile-tool__label">${item.label.replace(" 90°", "")}</span>
-            </button>`).join("");
+                <span class="annot-mobile-tool__label">${name.replace(" 90°", "")}</span>
+            </button>`;
+        }).join("");
 
-        const helpRows = [
-            ["V / A / R / E / K / T / N / M / B / L", "选择 / 箭头 / 矩形 / 椭圆 / 画线 / 文字 / 序号 / 马赛克 / 模糊 / 高亮"],
-            ["画线：双击 / Esc", "结束连续折线；按住 Shift 锁定水平 / 垂直 / 45°"],
-            ["Ctrl + Z / Ctrl + Shift + Z", "撤销 / 重做（Ctrl + Y 也可重做，含旋转裁切）"],
-            ["Ctrl + S", "保存并退出（写回笔记里的这张图）"],
-            ["Ctrl + D / Delete", "复制选中对象 / 删除选中对象"],
-            ["[ / ]", "选中对象下移一层 / 上移一层"],
-            ["滚轮 / 空格 + 拖动 / 中键拖动", "缩放 / 平移画布"],
-            ["+ / - / 0", "放大 / 缩小 / 适应窗口"],
-            ["Esc / ?", "取消操作或关闭 / 打开本帮助"],
-        ].map(([key, text]) => `<div class="annot-help__row"><kbd>${key}</kbd><span>${text}</span></div>`).join("");
+        // 帮助页整表走 i18n：快捷键列（英文键位的例外）与说明列一并翻译
+        const helpRows: [string, string][] = [
+            [this.t("help.k1", "V / A / R / E / K / T / N / M / B / L"),
+             this.t("help.t1", "选择 / 箭头 / 矩形 / 椭圆 / 画线 / 文字 / 序号 / 马赛克 / 模糊 / 高亮")],
+            [this.t("help.k2", "画线：双击 / Esc"), this.t("help.t2", "结束连续折线；按住 Shift 锁定水平 / 垂直 / 45°")],
+            [this.t("help.k3", "Ctrl + Z / Ctrl + Shift + Z"),
+             this.t("help.t3", "撤销 / 重做（Ctrl + Y 也可重做，含旋转裁切）")],
+            [this.t("help.k4", "Ctrl + S"), this.t("help.t4", "保存并退出（写回笔记里的这张图）")],
+            [this.t("help.k5", "Ctrl + D / Delete"), this.t("help.t5", "复制选中对象 / 删除选中对象")],
+            [this.t("help.k6", "[ / ]"), this.t("help.t6", "选中对象下移一层 / 上移一层")],
+            [this.t("help.k7", "滚轮 / 空格 + 拖动 / 中键拖动"), this.t("help.t7", "缩放 / 平移画布")],
+            [this.t("help.k8", "+ / - / 0"), this.t("help.t8", "放大 / 缩小 / 适应窗口")],
+            [this.t("help.k9", "Esc / ?"), this.t("help.t9", "取消操作或关闭 / 打开本帮助")],
+        ];
+        const helpHtml = helpRows
+            .map(([key, text]) => `<div class="annot-help__row"><kbd>${key}</kbd><span>${text}</span></div>`)
+            .join("");
 
         // 顶栏属性分组（沿用旧版结构，一个像素都不改）：
         // 每组是一个带边框的圆角分组框，框里平铺四档预设。
@@ -854,58 +874,58 @@ export class AnnotEditor {
             <div class="annot-titlebar">
                 <span class="annot-titlebar__name">${brand}</span>
                 <div class="annot-group annot-history">
-                    <button type="button" class="annot-icon-button" data-action="undo" title="撤销（Ctrl+Z）" aria-label="撤销">${UNDO_ICON}</button>
-                    <button type="button" class="annot-icon-button" data-action="redo" title="重做（Ctrl+Shift+Z）" aria-label="重做">${REDO_ICON}</button>
+                    <button type="button" class="annot-icon-button" data-action="undo" title="${this.t("tip.undoShortcut", "撤销（Ctrl+Z）")}" aria-label="${this.t("tip.undo", "撤销")}">${UNDO_ICON}</button>
+                    <button type="button" class="annot-icon-button" data-action="redo" title="${this.t("tip.redoShortcut", "重做（Ctrl+Shift+Z）")}" aria-label="${this.t("tip.redo", "重做")}">${REDO_ICON}</button>
                 </div>
                 <span class="annot-titlebar__spacer"></span>
-                <select class="annot-theme-select" data-role="theme-select" title="界面颜色" aria-label="界面颜色">
+                <select class="annot-theme-select" data-role="theme-select" title="${this.t("tip.interfaceColor", "界面颜色")}" aria-label="${this.t("tip.interfaceColor", "界面颜色")}">
                     <option value="follow">${this.t("themeFollow", "跟随思源")}</option>
                     <option value="light">${this.t("themeLight", "强制浅色")}</option>
                     <option value="dark">${this.t("themeDark", "强制深色")}</option>
                 </select>
                 <button type="button" class="annot-btn" data-action="close"
-                    title="取消：不保存这次的修改，直接关掉">${this.t("close", "取消")}</button>
+                    title="${this.t("tip.cancelClose", "取消：不保存这次的修改，直接关掉")}">${this.t("close", "取消")}</button>
                 <button type="button" class="annot-btn annot-btn--primary" data-action="save"
-                    title="保存：写回笔记里的这张图并关掉">${this.t("save", "保存")}</button>
+                    title="${this.t("tip.saveClose", "保存：写回笔记里的这张图并关掉")}">${this.t("save", "保存")}</button>
                 <button type="button" class="annot-icon-button annot-titlebar__fullscreen" data-action="fullscreen"
-                    title="全屏：把编辑器铺满整个思源窗口" aria-label="全屏" aria-pressed="false">${FULLSCREEN_ICON}</button>
+                    title="${this.t("tip.fullscreen", "全屏：把编辑器铺满整个思源窗口")}" aria-label="${this.t("a.fullscreen", "全屏")}" aria-pressed="false">${FULLSCREEN_ICON}</button>
             </div>
             ${this.mobile ? `
             <div class="annot-mobile-top">
-                <button type="button" class="annot-icon-button annot-mobile-top__close" data-action="close" title="关闭" aria-label="关闭">${CLOSE_ICON}</button>
+                <button type="button" class="annot-icon-button annot-mobile-top__close" data-action="close" title="${this.t("tip.close", "关闭")}" aria-label="${this.t("tip.close", "关闭")}">${CLOSE_ICON}</button>
                 <div class="annot-group annot-history">
-                    <button type="button" class="annot-icon-button" data-action="undo" title="撤销" aria-label="撤销">${UNDO_ICON}</button>
-                    <button type="button" class="annot-icon-button" data-action="redo" title="重做" aria-label="重做">${REDO_ICON}</button>
+                    <button type="button" class="annot-icon-button" data-action="undo" title="${this.t("tip.undo", "撤销")}" aria-label="${this.t("tip.undo", "撤销")}">${UNDO_ICON}</button>
+                    <button type="button" class="annot-icon-button" data-action="redo" title="${this.t("tip.redo", "重做")}" aria-label="${this.t("tip.redo", "重做")}">${REDO_ICON}</button>
                 </div>
                 <span class="annot-mobile-top__spacer"></span>
-                <button type="button" class="annot-btn annot-btn--primary annot-mobile-top__done" data-action="save" title="保存：写回笔记里的这张图并关掉">${this.t("save", "保存")}</button>
+                <button type="button" class="annot-btn annot-btn--primary annot-mobile-top__done" data-action="save" title="${this.t("tip.saveClose", "保存：写回笔记里的这张图并关掉")}">${this.t("save", "保存")}</button>
             </div>
             ` : ""}
-            <div class="annot-toolbar" role="toolbar" aria-label="通用属性">
+            <div class="annot-toolbar" role="toolbar" aria-label="${this.t("a.commonAttrs", "通用属性")}">
                 ${attrGroup("group-colors")}
                 ${attrGroup("group-widths")}
                 ${attrGroup("group-lines")}
                 ${attrGroup("group-fills")}
                 ${attrGroup("group-fonts")}
                 <button type="button" class="annot-btn annot-tools-toggle" data-action="tools-menu"
-                    title="工具菜单" aria-label="工具菜单">工具 ▾</button>
+                    title="${this.t("tip.toolMenu", "工具菜单")}" aria-label="${this.t("tip.toolMenu", "工具菜单")}">工具 ▾</button>
                 <div class="annot-group annot-preset-slot" data-role="preset-slot"></div>
             </div>
-            <div class="annot-attr-pop" data-role="attr-pop" role="dialog" aria-label="预设参数" hidden></div>
+            <div class="annot-attr-pop" data-role="attr-pop" role="dialog" aria-label="${this.t("a.presetValues", "预设参数")}" hidden></div>
             <div class="annot-tool-menu" data-role="tool-menu" hidden>${toolButtons}</div>
             <div class="annot-help" data-role="help" hidden>
-                <div class="annot-help__head">快捷键
-                    <button type="button" class="annot-icon-btn" data-action="close-help" aria-label="关闭帮助">✕</button>
+                <div class="annot-help__head">${this.t("panel.help", "快捷键")}
+                    <button type="button" class="annot-icon-btn" data-action="close-help" aria-label="${this.t("a.closeHelp", "关闭帮助")}">✕</button>
                 </div>
-                ${helpRows}
+                ${helpHtml}
             </div>
-            <div class="annot-color-pop" data-role="color-pop" role="dialog" aria-label="自定义颜色" hidden></div>
+            <div class="annot-color-pop" data-role="color-pop" role="dialog" aria-label="${this.t("tip.customColor", "自定义颜色")}" hidden></div>
             <div class="annot-main">
-                <div class="annot-imagebar" role="toolbar" aria-label="绘图与图像处理" data-role="imagebar">
+                <div class="annot-imagebar" role="toolbar" aria-label="${this.t("a.drawGroup", "绘图与图像处理")}" data-role="imagebar">
                     <div class="annot-imagebar__group annot-imagebar__tools" data-role="tool-buttons"
-                        aria-label="绘图工具">${toolButtons}</div>
+                        aria-label="${this.t("a.drawTools", "绘图工具")}">${toolButtons}</div>
                     <span class="annot-imagebar__sep" aria-hidden="true"></span>
-                    <div class="annot-imagebar__group annot-imagebar__canvas" aria-label="图像处理">${canvasButtons}</div>
+                    <div class="annot-imagebar__group annot-imagebar__canvas" aria-label="${this.t("a.imageTools", "图像处理")}">${canvasButtons}</div>
                 </div>
                 <div class="annot-stage">
                     <div class="annot-context-bar" data-role="context-bar" hidden></div>
@@ -931,71 +951,76 @@ export class AnnotEditor {
                 <aside class="annot-sidebar" data-role="sidebar"></aside>
                 <aside class="annot-sidebar annot-crop-side" data-role="crop-side" hidden>
                     <div class="annot-panel-head">
-                        <span class="annot-panel-head__title">裁剪</span>
+                        <span class="annot-panel-head__title">${this.t("panel.crop", "裁剪")}</span>
                     </div>
                     <div class="annot-crop-ratios" data-role="crop-ratios">${CROP_RATIO_PRESETS.map((item) =>
                         `<button type="button" class="annot-crop-ratio${item.key === "free" ? " is-active" : ""}"`
                         + ` data-action="crop-ratio" data-ratio="${item.key}"`
-                        + ` title="${item.key === "free" ? "不限制比例" : item.key === "source" ? "跟随图片原始比例" : "锁定 ${item.label}"}">`
-                        + `${item.label}</button>`).join("")}</div>
-                    <button type="button" class="annot-btn annot-crop-full" data-action="crop-full">恢复整张原图</button>
+                        + ` title="${item.key === "free"
+                            ? this.t("crop.noLimit", "不限制比例")
+                            : item.key === "source"
+                                ? this.t("crop.originalHint", "跟随图片原始比例")
+                                : this.tf("crop.lockRatio", "锁定 {n}",
+                                    {n: this.t(`cropRatio.${item.key}`, item.label)})}">`
+                        + `${this.t(`cropRatio.${item.key}`, item.label)}</button>`).join("")}</div>
+                    <button type="button" class="annot-btn annot-crop-full" data-action="crop-full">${this.t("crop.restoreFull", "恢复整张原图")}</button>
                     <div class="annot-crop-info">
-                        <span data-role="crop-size">在图上拖出要保留的区域</span>
+                        <span data-role="crop-size">${this.t("crop.hint", "在图上拖出要保留的区域")}</span>
                     </div>
                     <p class="annot-crop-tip">框外会压暗；拖四角或四边中点调整，按住框内可整体挪。按 Delete 清掉框重新框选，回车确认、Esc 放弃。保存后再次裁剪会铺回完整原图，把框拖大就能找回之前裁掉的部分。</p>
                     <div class="annot-crop-actions">
-                        <button type="button" class="annot-btn annot-btn--primary" data-action="crop-apply">应用裁剪</button>
-                        <button type="button" class="annot-btn" data-action="crop-cancel">取消</button>
+                        <button type="button" class="annot-btn annot-btn--primary" data-action="crop-apply">${this.t("crop.applyCrop", "应用裁剪")}</button>
+                        <button type="button" class="annot-btn" data-action="crop-cancel">${this.t("action.close", "取消")}</button>
                     </div>
                 </aside>
                 <aside class="annot-sidebar annot-extend" data-role="extend-pop" hidden>
                     <div class="annot-panel-head">
-                        <span class="annot-panel-head__title">扩展画布</span>
+                        <span class="annot-panel-head__title">${this.t("panel.extend", "扩展画布")}</span>
                     </div>
 
                     <div class="annot-extend__block">
-                        <span class="annot-extend__label">往哪边扩</span>
+                        <span class="annot-extend__label">${this.t("extend.direction", "往哪边扩")}</span>
                         <div class="annot-extend__top">
                             <div class="annot-dirs" data-role="extend-dirs">
                                 <button type="button" class="annot-dir annot-dir--top" data-dir="top"
-                                    title="向上扩展" aria-label="向上扩展">${ARROW_ICON(0)}</button>
+                                    title="${this.t("tip.extendUp", "向上扩展")}" aria-label="${this.t("tip.extendUp", "向上扩展")}">${ARROW_ICON(0)}</button>
                                 <button type="button" class="annot-dir annot-dir--left" data-dir="left"
-                                    title="向左扩展" aria-label="向左扩展">${ARROW_ICON(-90)}</button>
+                                    title="${this.t("tip.extendLeft", "向左扩展")}" aria-label="${this.t("tip.extendLeft", "向左扩展")}">${ARROW_ICON(-90)}</button>
                                 <button type="button" class="annot-dir annot-dir--all" data-dir="all"
-                                    title="四周同步：四个方向全选并共用第一个数值" aria-label="四周同步">四周<br>同步</button>
+                                    title="${this.t("tip.linkAllSides", "四周同步：四个方向全选并共用第一个数值")}" aria-label="${this.t("a.linkAll", "四周同步")}">${this.t("extend.around", "四周")}<br>${this.t("extend.sync", "同步")}</button>
                                 <button type="button" class="annot-dir annot-dir--right" data-dir="right"
-                                    title="向右扩展" aria-label="向右扩展">${ARROW_ICON(90)}</button>
+                                    title="${this.t("tip.extendRight", "向右扩展")}" aria-label="${this.t("tip.extendRight", "向右扩展")}">${ARROW_ICON(90)}</button>
                                 <button type="button" class="annot-dir annot-dir--bottom" data-dir="bottom"
-                                    title="向下扩展" aria-label="向下扩展">${ARROW_ICON(180)}</button>
+                                    title="${this.t("tip.extendDown", "向下扩展")}" aria-label="${this.t("tip.extendDown", "向下扩展")}">${ARROW_ICON(180)}</button>
                             </div>
                             <div class="annot-extend__amounts" data-role="extend-amounts">
                                 <div class="annot-amount" data-size="top">
                                     <span>上</span>
                                     <input type="number" data-role="extend-top" min="1" max="2000" step="10" value="60"
-                                        aria-label="向上扩展量">
+                                        aria-label="${this.t("a.extendTop", "向上扩展量")}">
                                     <button type="button" class="annot-link" data-action="toggle-link"
-                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                        aria-label="${this.t("a.linkAmounts", "连接四个方向的数值")}" title="${this.t("tip.linkOneValue", "连接：四个方向共用一个数值")}">${LINK_ICON}</button>
                                 </div>
                                 <div class="annot-amount" data-size="bottom">
                                     <span>下</span>
                                     <input type="number" data-role="extend-bottom" min="1" max="2000" step="10" value="60"
-                                        aria-label="向下扩展量">
+                                        aria-label="${this.t("a.extendBottom", "向下扩展量")}">
                                     <button type="button" class="annot-link" data-action="toggle-link"
-                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                        aria-label="${this.t("a.linkAmounts", "连接四个方向的数值")}" title="${this.t("tip.linkOneValue", "连接：四个方向共用一个数值")}">${LINK_ICON}</button>
                                 </div>
                                 <div class="annot-amount" data-size="left">
                                     <span>左</span>
                                     <input type="number" data-role="extend-left" min="1" max="2000" step="10" value="60"
-                                        aria-label="向左扩展量">
+                                        aria-label="${this.t("a.extendLeft", "向左扩展量")}">
                                     <button type="button" class="annot-link" data-action="toggle-link"
-                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                        aria-label="${this.t("a.linkAmounts", "连接四个方向的数值")}" title="${this.t("tip.linkOneValue", "连接：四个方向共用一个数值")}">${LINK_ICON}</button>
                                 </div>
                                 <div class="annot-amount" data-size="right">
                                     <span>右</span>
                                     <input type="number" data-role="extend-right" min="1" max="2000" step="10" value="60"
-                                        aria-label="向右扩展量">
+                                        aria-label="${this.t("a.extendRight", "向右扩展量")}">
                                     <button type="button" class="annot-link" data-action="toggle-link"
-                                        aria-label="连接四个方向的数值" title="连接：四个方向共用一个数值">${LINK_ICON}</button>
+                                        aria-label="${this.t("a.linkAmounts", "连接四个方向的数值")}" title="${this.t("tip.linkOneValue", "连接：四个方向共用一个数值")}">${LINK_ICON}</button>
                                 </div>
                             </div>
                         </div>
@@ -1003,24 +1028,24 @@ export class AnnotEditor {
                     </div>
 
                     <div class="annot-extend__block">
-                        <span class="annot-extend__label">画布底色</span>
+                        <span class="annot-extend__label">${this.t("extend.background", "画布底色")}</span>
                         <div class="annot-bgs" data-role="extend-bgs">
-                            <button type="button" class="annot-bg is-active" data-bg="transparent" title="透明：扩出来的区域留白" aria-label="透明底色"></button>
-                            <button type="button" class="annot-bg" data-bg="white" style="background:#FFFFFF" title="白色"></button>
-                            <button type="button" class="annot-bg" data-bg="black" style="background:#000000" title="黑色"></button>
+                            <button type="button" class="annot-bg is-active" data-bg="transparent" title="${this.t("tip.transparent", "透明：扩出来的区域留白")}" aria-label="${this.t("a.bgTransparent", "透明底色")}"></button>
+                            <button type="button" class="annot-bg" data-bg="white" style="background:#FFFFFF" title="${this.t("tip.white", "白色")}"></button>
+                            <button type="button" class="annot-bg" data-bg="black" style="background:#000000" title="${this.t("tip.black", "黑色")}"></button>
                             <button type="button" class="annot-bg annot-bg--custom" data-bg="custom1"
-                                data-role="bg-custom1" title="自定义颜色（点开色轮）" aria-label="自定义底色"></button>
+                                data-role="bg-custom1" title="${this.t("tip.customColorWheel", "自定义颜色（点开色轮）")}" aria-label="${this.t("a.bgCustom", "自定义底色")}"></button>
                             <button type="button" class="annot-bg annot-bg--custom"
-                                data-role="bg-custom2" data-action="bg-pick" aria-label="吸管取色"
-                                title="吸管：点一下，然后从图片上取色"><svg class="annot-pick-icon"
+                                data-role="bg-custom2" data-action="bg-pick" aria-label="${this.t("a.pickColor", "吸管取色")}"
+                                title="${this.t("tip.eyedropper", "吸管：点一下，然后从图片上取色")}"><svg class="annot-pick-icon"
                                     viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><path d="M96.376 993.882c-21.082 0-39.152-3.011-54.211-15.058-15.06-15.06-21.083-30.118-21.083-51.2s9.036-39.153 21.083-51.2L102.4 819.2v-6.024c-6.024-45.176 6.024-87.34 39.153-120.47l358.4-358.4L391.529 222.87c-3.011-3.012-6.023-12.047-6.023-18.071 0-6.024 3.012-12.047 6.023-18.07 3.012-3.012 12.047-6.024 18.071-6.024 6.024 0 12.047 3.012 18.07 6.023l75.295 75.295 168.659-168.66c36.14-36.14 81.317-54.211 132.517-54.211 48.188 0 96.377 21.082 132.518 54.212 72.282 72.282 72.282 189.74 0 262.023L768 524.048l75.294 75.293c3.012 3.012 6.024 12.047 6.024 18.07 0 6.024-3.012 12.048-6.024 18.071-6.023 6.024-12.047 6.024-18.07 6.024-6.024 0-12.048-3.012-18.071-6.024L698.729 527.06l-361.411 358.4c-27.106 27.106-60.236 39.153-96.377 39.153-6.023 0-15.059 0-24.094-3.012h-6.023l-60.236 54.212c-12.047 15.059-33.13 18.07-54.212 18.07z m78.306-268.047c-21.082 21.083-30.117 57.224-21.082 87.341 3.012 6.024 3.012 9.036 3.012 12.048v6.023l-3.012 3.012-6.024 6.023-66.258 66.26c-9.036 9.034-9.036 21.082-6.024 30.117 3.012 9.035 15.059 18.07 27.106 18.07 6.024 0 15.059-3.011 21.082-9.035l69.27-69.27 3.013-3.012h9.035c3.012 0 6.024 0 9.035 3.012 9.036 3.011 18.07 3.011 27.106 3.011 24.094 0 45.177-9.035 63.247-27.106l358.4-358.4-126.494-126.494-361.412 358.4zM801.13 90.353c-36.14 0-72.282 15.059-96.376 39.153L536.094 298.165 731.86 493.929l168.659-168.658c54.211-54.212 54.211-141.553 0-195.765-27.106-24.094-63.247-39.153-99.389-39.153z" fill="currentColor"/></svg></button>
                         </div>
                         <p class="annot-extend__tip" data-role="extend-tip">透明＝不铺色；白/黑/自定义＝给扩出来的区域铺底色。吸管可以直接吸图片上的颜色。</p>
                     </div>
 
                     <div class="annot-extend__actions">
-                        <button type="button" class="annot-btn annot-btn--primary" data-action="extend-apply">应用扩展</button>
-                        <button type="button" class="annot-btn" data-action="extend-cancel">取消</button>
+                        <button type="button" class="annot-btn annot-btn--primary" data-action="extend-apply">${this.t("extend.applyExtend", "应用扩展")}</button>
+                        <button type="button" class="annot-btn" data-action="extend-cancel">${this.t("action.close", "取消")}</button>
                     </div>
                 </div>
             </div>
@@ -1029,26 +1054,26 @@ export class AnnotEditor {
                  缩放与对象都是 80×36，不再随文字长短变宽。 -->
             <div class="annot-mobile-fabs" data-role="mobile-fabs">
                 <button type="button" class="annot-fab" data-action="mobile-select"
-                    title="选择：点对象选中，拖角点缩放" aria-label="选择">${TOOL_ICONS.select}</button>
+                    title="${this.t("tip.selectTool", "选择：点对象选中，拖角点缩放")}" aria-label="${this.t("a.select", "选择")}">${TOOL_ICONS.select}</button>
                 <div class="annot-fab__pair">
                     <button type="button" class="annot-fab-pill" data-action="zoom-fit"
-                        title="当前缩放，点一下适应窗口" aria-label="当前缩放，点一下适应窗口"
-                        >缩放<b data-role="mobile-zoom">100%</b></button>
+                        title="${this.t("tip.zoomFit", "当前缩放，点一下适应窗口")}" aria-label="${this.t("tip.zoomFit", "当前缩放，点一下适应窗口")}"
+                        >${this.t("panel.zoom", "缩放")}<b data-role="mobile-zoom">100%</b></button>
                     <button type="button" class="annot-fab-pill" data-action="mobile-props"
-                        title="对象列表：选中、调层级、复制、删除" aria-label="对象列表"
-                        >对象<b data-role="mobile-count">0</b></button>
+                        title="${this.t("tip.objectList", "对象列表：选中、调层级、复制、删除")}" aria-label="${this.t("a.objectList", "对象列表")}"
+                        >${this.t("panel.objects", "对象")}<b data-role="mobile-count">0</b></button>
                 </div>
                 <button type="button" class="annot-fab annot-fab--align" data-action="align-mode"
-                    title="对齐：打开后点画布对象多选，再点一次退出" aria-label="对齐"
+                    title="${this.t("tip.alignOpen", "对齐：打开后点画布对象多选，再点一次退出")}" aria-label="${this.t("a.align", "对齐")}"
                     aria-pressed="false">${ALIGN_ICON}
                     <b class="annot-fab__count" data-role="align-count" hidden>0</b></button>
             </div>
             <!-- 上栏：跟着当前工具变的通用外观参数（多选时变成对齐条），可横向滑动 -->
-            <div class="annot-mobile-style" role="toolbar" aria-label="当前工具的参数">
+            <div class="annot-mobile-style" role="toolbar" aria-label="${this.t("a.currentToolSettings", "当前工具的参数")}">
                 <div class="annot-mobile-style__scroll" data-role="mobile-style"></div>
             </div>
             <!-- 下栏：工具与图像操作，可横向滑动、带文字标签 -->
-            <div class="annot-mobile-rail" role="toolbar" aria-label="标注与图像工具" data-role="mobile-rail">
+            <div class="annot-mobile-rail" role="toolbar" aria-label="${this.t("a.annotTools", "标注与图像工具")}" data-role="mobile-rail">
                 <div class="annot-mobile-rail__scroll">
                     <div class="annot-mobile-rail__group">${mobileToolButtons}</div>
                     <span class="annot-mobile-rail__sep"></span>
@@ -1062,10 +1087,10 @@ export class AnnotEditor {
                     <span class="annot-status__message" data-role="message" hidden></span>
                 </span>
                 <span class="annot-status__zoom" data-role="zoom-bar">
-                    <button type="button" class="annot-icon-btn" data-action="zoom-out" title="缩小（-）" aria-label="缩小">−</button>
+                    <button type="button" class="annot-icon-btn" data-action="zoom-out" title="${this.t("tip.zoomOut", "缩小（-）")}" aria-label="${this.t("a.zoomOut", "缩小")}">−</button>
                     <span class="annot-status__value" data-role="zoom">100%</span>
-                    <button type="button" class="annot-icon-btn" data-action="zoom-in" title="放大（+）" aria-label="放大">＋</button>
-                    <button type="button" class="annot-btn annot-btn--tiny" data-action="zoom-fit" title="适应窗口（0）">适应窗口</button>
+                    <button type="button" class="annot-icon-btn" data-action="zoom-in" title="${this.t("tip.zoomIn", "放大（+）")}" aria-label="${this.t("a.zoomIn", "放大")}">＋</button>
+                    <button type="button" class="annot-btn annot-btn--tiny" data-action="zoom-fit" title="${this.t("tip.fitWindow", "适应窗口（0）")}">${this.t("action.fit", "适应窗口")}</button>
                 </span>
             </div>
         `;
@@ -1102,7 +1127,7 @@ export class AnnotEditor {
                 onLayer: (id, action) => this.moveInLayer(id, action),
                 onDuplicate: (id) => this.duplicateObject(id),
                 onReorder: (fromId, toId) => this.reorderObjects(fromId, toId),
-            }, this.abort.signal, {mobile: this.mobile});
+            }, this.abort.signal, {mobile: this.mobile, t: (key, fallback) => this.t(key, fallback)});
         }
 
         // 主题偏好本地持久化；卸载插件时会清掉
@@ -1865,7 +1890,7 @@ export class AnnotEditor {
                 // 要重新框选，先按 Delete 把框清掉，再在图上拖新的。
                 if (this.cropRect) {
                     event.stopPropagation();
-                    this.setStatus("拖四角 / 四边把框放大就能找回裁掉的部分；点「恢复整张原图」一次全要，或按 Delete 清掉框重新框选");
+                    this.setStatus(this.t("status.cropHint", "拖四角 / 四边把框放大就能找回裁掉的部分；点「恢复整张原图」一次全要，或按 Delete 清掉框重新框选"));
                     return;
                 }
                 event.stopPropagation();
@@ -3894,7 +3919,7 @@ export class AnnotEditor {
                 e.preventDefault();
                 e.stopPropagation();
                 this.stopPickColor();
-                this.setStatus("已取消取色");
+                this.setStatus(this.t("status.colorCancelled", "已取消取色"));
             }
             return;
         }
@@ -3909,7 +3934,7 @@ export class AnnotEditor {
                 e.preventDefault();
                 e.stopPropagation();
                 this.cancelCrop();
-                this.setStatus("已取消裁切");
+                this.setStatus(this.t("status.cropCancelled", "已取消裁切"));
             } else if (key === "delete" || key === "backspace") {
                 // 参考插件按 Delete 直接把裁剪框删掉；之后在图上拖一下就是新框
                 e.preventDefault();
@@ -3923,7 +3948,7 @@ export class AnnotEditor {
                 this.syncCropRatios();
                 this.updateCropBar();
                 this.renderOverlay();
-                this.setStatus("裁剪框已清除：在图上拖出新框；按 Esc 放弃裁剪");
+                this.setStatus(this.t("status.cropCleared", "裁剪框已清除：在图上拖出新框；按 Esc 放弃裁剪"));
             } else {
                 e.preventDefault();
             }
@@ -4027,6 +4052,7 @@ export class AnnotEditor {
         this.syncMobileSheets();
         this.syncMobileZoom();
         this.syncMobileFabs();
+        this.scheduleLocalize();
     }
 
     // ---------------------------------------------------------------- 移动端上下双栏
@@ -4078,20 +4104,20 @@ export class AnnotEditor {
         const unitOptions: Array<[string, string]> = angle
             ? [["deg", "°"], ["rad", "rad"]]
             : LENGTH_UNITS.map(([v, t]) => [v, t] as [string, string]);
-        return `<div class="annot-context__chips annot-mobile-measure" role="group" aria-label="尺寸标注">` +
+        return `<div class="annot-context__chips annot-mobile-measure" role="group" aria-label="${this.t("a.dimension", "尺寸标注")}">` +
             [["length", "长度"], ["angle", "角度"]].map(([key, label]) => `
                 <button type="button" class="annot-context__chip${mode === key ? " is-active" : ""}"
                     data-action="measure-mode" data-value="${key}">${label}</button>`).join("") +
-            `<select class="annot-mobile-measure__unit" data-ctx="measureUnit" aria-label="标注单位">
+            `<select class="annot-mobile-measure__unit" data-ctx="measureUnit" aria-label="${this.t("a.unit", "标注单位")}">
                 ${unitOptions.map(([v, t]) => `<option value="${v}"${unit === v ? " selected" : ""}>${t}</option>`).join("")}
             </select>` +
             (angle ? "" : `
                 <button type="button" class="annot-context__chip${ticks ? " is-active" : ""}"
-                    data-action="measure-ticks">界线</button>` +
+                    data-action="measure-ticks">${this.t("attr.guides", "界线")}</button>` +
                 ARROW_HEADS.map((item) => `
                     <button type="button" class="annot-context__tool${head === item.key ? " is-active" : ""}"
                         data-action="measure-head" data-value="${item.key}"
-                        aria-label="${item.label}">${ARROW_HEAD_ICONS[item.key]}</button>`).join("")) +
+                        aria-label="${this.t(`arrowHead.${item.key}`, item.label)}">${ARROW_HEAD_ICONS[item.key]}</button>`).join("")) +
             `</div>`;
     }
 
@@ -4102,53 +4128,56 @@ export class AnnotEditor {
             // 底部这条是「通用外观」，所有工具共用同一套颜色，不按工具另做裁剪
             const swatches = this.presets.colors.map((hex) => `
                 <button type="button" class="annot-mobile-swatch" data-preset="color" data-value="${hex}"
-                    title="${hex}" aria-label="颜色 ${hex}" style="--annot-swatch-color:${hex}"></button>`).join("");
+                    title="${hex}" aria-label="${this.t("a.colorHex", "颜色 {n}").replace("{n}", hex)}" style="--annot-swatch-color:${hex}"></button>`).join("");
             parts.push(`<div class="annot-mobile-style__group" data-group="colors">
-                <span class="annot-mobile-style__label">颜色</span>${swatches}
+                <span class="annot-mobile-style__label">${this.t("group.color", "颜色")}</span>${swatches}
                 <button type="button" class="annot-mobile-swatch annot-mobile-swatch--custom"
-                    data-action="mobile-color" title="自定义颜色" aria-label="自定义颜色"></button>
+                    data-action="mobile-color" title="${this.t("tip.customColor", "自定义颜色")}" aria-label="${this.t("tip.customColor", "自定义颜色")}"></button>
             </div>`);
         }
         if (groups.includes("widths")) {
             const items = this.presets.lineWidths.map((width) => `
                 <button type="button" class="annot-mobile-chip" data-preset="lineWidth" data-value="${width}"
-                    title="粗细 ${width} px" aria-label="粗细 ${width} 像素">
+                    title="${this.t("a.widthPx", "粗细 {n} px").replace("{n}", String(width))}"
+                    aria-label="${this.t("a.widthPxWord", "粗细 {n} 像素").replace("{n}", String(width))}">
                     <span class="annot-mobile-chip__line" style="height:${Math.min(6, Math.max(1.5, width))}px"></span>
                     <span class="annot-mobile-chip__num">${width}</span>
                 </button>`).join("");
             parts.push(`<div class="annot-mobile-style__group" data-group="widths">
-                <span class="annot-mobile-style__label">粗细</span>${items}</div>`);
+                <span class="annot-mobile-style__label">${this.t("group.width", "粗细")}</span>${items}</div>`);
         }
         if (groups.includes("lines")) {
             // 线型在手机上原本没有，和 PC 顶栏一样补上四档（图案沿用 .annot-line-demo）
             const items = DASH_ITEMS.map((item) => `
                 <button type="button" class="annot-mobile-chip" data-preset="lineDash" data-value="${item.key}"
-                    title="${item.label}" aria-label="${item.label}">
+                    title="${this.t(`dash.${item.key}`, item.label)}"
+                    aria-label="${this.t(`dash.${item.key}`, item.label)}">
                     <span class="annot-line-demo annot-line-demo--${item.key}"></span></button>`).join("");
             parts.push(`<div class="annot-mobile-style__group" data-group="lines">
-                <span class="annot-mobile-style__label">线型</span>${items}</div>`);
+                <span class="annot-mobile-style__label">${this.t("group.lineStyle", "线型")}</span>${items}</div>`);
         }
         if (groups.includes("fills")) {
             const items = this.presets.fillOpacities.map((value) => `
                 <button type="button" class="annot-mobile-chip" data-preset="fillOpacity" data-value="${value}"
-                    title="填充 ${Math.round(value * 100)}%" aria-label="填充 ${Math.round(value * 100)} 百分比">${Math.round(value * 100)}%</button>`).join("");
+                    title="${this.t("a.fillPct", "填充 {n}%").replace("{n}", String(Math.round(value * 100)))}"
+                    aria-label="${this.t("a.fillPctWord", "填充 {n} 百分比").replace("{n}", String(Math.round(value * 100)))}">${Math.round(value * 100)}%</button>`).join("");
             parts.push(`<div class="annot-mobile-style__group" data-group="fills">
-                <span class="annot-mobile-style__label">填充</span>${items}</div>`);
+                <span class="annot-mobile-style__label">${this.t("group.fill", "填充")}</span>${items}</div>`);
         }
         if (groups.includes("corners")) {
             // 手机屏窄，只给五档最常用的（直角 / 4 / 8 / 16 / 24）
             const items = MOBILE_CORNER_STEPS.map((value) => `
                 <button type="button" class="annot-mobile-chip" data-preset="cornerRadius" data-value="${value}"
-                    title="圆角 ${value} px" aria-label="圆角 ${value} 像素">${value === 0 ? "直角" : value}</button>`).join("");
+                    title="${this.t("a.cornerPx", "圆角 {n} px").replace("{n}", String(value))}" aria-label="${this.t("a.cornerPxWord", "圆角 {n} 像素").replace("{n}", String(value))}">${value === 0 ? "直角" : value}</button>`).join("");
             parts.push(`<div class="annot-mobile-style__group" data-group="corners">
-                <span class="annot-mobile-style__label">圆角</span>${items}</div>`);
+                <span class="annot-mobile-style__label">${this.t("attr.corner", "圆角")}</span>${items}</div>`);
         }
         if (groups.includes("fonts")) {
             const items = this.presets.fontSizes.map((size) => `
                 <button type="button" class="annot-mobile-chip" data-preset="fontSize" data-value="${size}"
-                    title="字号 ${size} px" aria-label="字号 ${size} 像素">${size}</button>`).join("");
+                    title="${this.t("a.fontPx", "字号 {n} px").replace("{n}", String(size))}" aria-label="${this.t("a.fontPxWord", "字号 {n} 像素").replace("{n}", String(size))}">${size}</button>`).join("");
             parts.push(`<div class="annot-mobile-style__group" data-group="fonts">
-                <span class="annot-mobile-style__label">字号</span>${items}</div>`);
+                <span class="annot-mobile-style__label">${this.t("group.fontSize", "字号")}</span>${items}</div>`);
         }
         // 滑块类参数（马赛克块大小 / 模糊程度 / 聚光灯暗度）：
         // 这三种工具在手机上就这一个参数，滑块按整行宽度撑满，右侧不留空，视觉才对称
@@ -4160,18 +4189,18 @@ export class AnnotEditor {
             let value: number;
             let min = 4;
             let max = 48;
-            let label = "块大小";
+            let label = this.t("attr.blockSize", "块大小");
             if (key === "blurRadius") {
                 min = 2;
                 max = MAX_BLUR_RADIUS;
-                label = "模糊程度";
+                label = this.t("attr.blurAmount", "模糊程度");
                 value = object?.type === "blur"
                     ? ((object.geometry as BlurGeometry).radius ?? this.contextDefaults.blurRadius)
                     : this.contextDefaults.blurRadius;
             } else if (key === "spotlightOpacity") {
                 min = 10;
                 max = 95;
-                label = "暗度";
+                label = this.t("attr.darkness", "暗度");
                 value = (object?.type === "spotlight"
                     ? object.style.spotlightOpacity ?? this.current.spotlightOpacity
                     : this.current.spotlightOpacity) * 100;
@@ -4194,13 +4223,15 @@ export class AnnotEditor {
             const items = CROP_RATIO_PRESETS.map((item) => `
                 <button type="button" class="annot-mobile-chip${item.key === this.cropAspectKey ? " is-active" : ""}"
                     data-action="crop-ratio" data-ratio="${item.key}"
-                    title="${item.key === "free" ? "不限制比例" : `锁定 ${item.label}`}">${item.label}</button>`).join("");
+                    title="${item.key === "free"
+                        ? this.t("crop.noLimit", "不限制比例")
+                        : this.t("crop.lockRatio", "锁定 {n}").replace("{n}", this.t(`cropRatio.${item.key}`, item.label))}">${this.t(`cropRatio.${item.key}`, item.label)}</button>`).join("");
             parts.push(`<div class="annot-mobile-style__group" data-group="ratios">
-                <span class="annot-mobile-style__label">比例</span>${items}</div>`);
+                <span class="annot-mobile-style__label">${this.t("crop.ratio", "比例")}</span>${items}</div>`);
         }
         if (!parts.length) {
             parts.push(`<div class="annot-mobile-style__group annot-mobile-style__group--hint" data-group="hint">
-                <span class="annot-mobile-style__hint">上栏会跟着当前工具显示颜色、粗细、填充和字号</span></div>`);
+                <span class="annot-mobile-style__hint">${this.t("toolbar.hint", "上栏会跟着当前工具显示颜色、粗细、填充和字号")}</span></div>`);
         }
         // 尺寸标注：排在最后，和箭头工具的排布风格一致，不把整条栏顶成两行
         if (groups.includes("measure")) parts.push(this.buildMobileMeasureGroup());
@@ -4739,13 +4770,13 @@ export class AnnotEditor {
                     key: "numberBubble",
                     label: meta.short,
                     icon: this.numberStyleIcon(bubble),
-                    title: `样式：${meta.label}，点一下换别的`,
+                    title: this.tf("a.stylePick", "样式：{label}，点一下换别的", {label: this.trText(meta.label)}),
                 });
                 items.push({
                     key: "numberFormat",
                     label: "编号",
                     icon: `<span class="annot-mobile-topbar__char">${item.chip}</span>`,
-                    title: `编号格式：${item.short}`,
+                    title: this.tf("a.numberFormatTitle", "编号格式：{n}", {n: this.trText(item.short)}),
                 });
                 const fill = (picked?.type === "number" ? picked.style.fillColor : undefined) ?? "#FFFFFF";
                 const fillItem = {
@@ -4822,17 +4853,21 @@ export class AnnotEditor {
                     key: "textFx",
                     label: textMode === "bg" ? `${sliderValue}%` : `${sliderValue}px`,
                     icon: WIDTH_ICON,
-                    title: textMode === "bg" ? "背景透明度：0% 实色，100% 全透明" : "描边宽度",
+                    title: textMode === "bg"
+                        ? this.t("a.textBgOpacity", "背景透明度：0% 实色，100% 全透明")
+                        : this.t("a.textStrokeWidth", "描边宽度"),
                 });
                 const family = picked?.type === "text" ? picked.style.fontFamily : this.current.fontFamily;
                 const full = fontLabelOf(family);
                 items.push({
                     key: "font",
-                    label: full.startsWith("默认") ? "默认" : full.length > 5 ? `${full.slice(0, 4)}…` : full,
+                    label: full.startsWith("默认")
+                        ? this.t("font.default", "默认")
+                        : full.length > 5 ? `${full.slice(0, 4)}…` : full,
                     icon: FONT_ICON,
                     on: this.fontPopOpen,
                     action: "font-pop",
-                    title: `字体：${full}`,
+                    title: this.tf("a.fontFamily", "字体：{n}", {n: this.fontLabel(full)}),
                 });
                 break;
             }
@@ -4879,7 +4914,8 @@ export class AnnotEditor {
                       disabled = false): string =>
             `<button type="button" class="annot-mobile-pop__item${on ? " is-active" : ""}${disabled ? " is-disabled" : ""}"
                 data-action="${action}" data-value="${value}" aria-pressed="${on}"
-                title="${disabled ? `${title}（当前类型用不了）` : title}" aria-label="${title}"
+                title="${disabled ? this.tf("a.unavailable", "{label}（当前类型用不了）", {label: title}) : title}"
+                aria-label="${title}"
                 ${disabled ? "disabled" : ""}>${icon}</button>`;
         if (key === "mHead") {
             const head = picked?.style.arrowHead ?? this.current.arrowHead ?? "none";
@@ -4927,7 +4963,7 @@ export class AnnotEditor {
                 picked?.type === "rect" ? picked.style.cornerRadius : this.current.cornerRadius);
             return MOBILE_CORNER_STEPS.map((value) => cell("corner-radius-pick", String(value),
                 `<span class="annot-mobile-topbar__char">${value}</span>`,
-                value === radius, `圆角 ${value} 像素`)).join("");
+                value === radius, this.tf("a.cornerPxWord", "圆角 {n} 像素", {n: value}))).join("");
         }
         if (key === "numberFormat") {
             const active = normalizeNumberFormat(picked?.type === "number"
@@ -4983,7 +5019,7 @@ export class AnnotEditor {
                 ? (picked.geometry as MagnifierGeometry).zoom : this.current.magnifierZoom);
             return MAGNIFIER_ZOOMS.map((value) => cell("magnifier-zoom", String(value),
                 `<span class="annot-mobile-topbar__char">${value}x</span>`,
-                Math.abs(value - active) < 0.01, `放大 ${value} 倍`)).join("");
+                Math.abs(value - active) < 0.01, this.tf("a.zoomFactor", "放大 {n} 倍", {n: value}))).join("");
         }
         if (key === "shape") {
             // 放大镜与聚光灯共用「形状」这枚按钮，按当前对象分流
@@ -5018,15 +5054,17 @@ export class AnnotEditor {
             if (this.mobileTopKey !== "crop") {
                 this.mobileTopKey = "crop";
                 this.mobilePopKey = null;
+                // 48px 定宽按钮放不下英文全称，这里用短名
+                const restoreLabel = this.t("crop.restoreShort", "恢复原图");
                 bar.innerHTML = `<button type="button" class="annot-mobile-topbar__btn"
-                    data-action="crop-full" title="恢复整张原图" aria-label="恢复整张原图">
+                    data-action="crop-full" title="${restoreLabel}" aria-label="${restoreLabel}">
                     <svg class="annot-mobile-topbar__glyph" width="20" height="20"
                         viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
                         <path d="M804.572 73.142c80.79 0 146.286 65.496 146.286 146.286v585.144c0 80.79-65.496 146.286-146.286 146.286H219.428c-80.79 0-146.286-65.496-146.286-146.286V219.428c0-80.79 65.496-146.286 146.286-146.286h585.144z m0 73.144H219.428c-40.396 0-73.142 32.746-73.142 73.142v585.144c0 40.396 32.746 73.142 73.142 73.142h585.144c40.396 0 73.142-32.746 73.142-73.142V219.428c0-40.396-32.746-73.142-73.142-73.142z"
                             fill="currentColor"></path>
                         <path d="M452.554 475.428c60.594 0 109.714 49.12 109.714 109.714V907.5h-73.144V585.142c0-20.196-16.372-36.57-36.57-36.57H133.072v-73.144h319.48z"
                             fill="currentColor"></path>
-                    </svg><span>恢复原图</span></button>`;
+                    </svg><span>${restoreLabel}</span></button>`;
             }
             return;
         }
@@ -5163,7 +5201,7 @@ export class AnnotEditor {
     /** 多选时的上栏：已选数量 + 8 颗对齐 / 分布按钮（图标与 PC 同一套原稿） */
     private buildMobileAlignRow(): string {
         return `<div class="annot-mobile-style__group annot-mobile-style__group--align">` +
-            `<span class="annot-mobile-style__count">已选 ${this.selectedIds.length} 个</span>` +
+            `<span class="annot-mobile-style__count">${this.tf("a.selectedCount", "已选 {n} 个", {n: this.selectedIds.length})}</span>` +
             ALIGN_ACTIONS.map((item) => `
                 <button type="button" class="annot-mobile-align" data-action="align-op"
                     data-value="${item.op}" title="${item.hint}" aria-label="${item.label}">${item.icon}</button>`).join("") +
@@ -5528,16 +5566,24 @@ export class AnnotEditor {
         if (!this.hint) return;
         if (this.cropMode) {
             this.hint.textContent = this.cropRect
-                ? `裁剪：保留 ${Math.max(0, Math.round(this.cropRect.width))} × ${Math.max(0, Math.round(this.cropRect.height))} px · 回车应用 · Delete 清框 · Esc 取消`
-                : "裁剪：在图上拖出要保留的区域 · Esc 放弃";
+                ? this.tf("hint.cropRect", "裁剪：保留 {w} × {h} px · 回车应用 · Delete 清框 · Esc 取消", {
+                    w: Math.max(0, Math.round(this.cropRect.width)),
+                    h: Math.max(0, Math.round(this.cropRect.height)),
+                })
+                : this.tf("hint.cropEmpty", "裁剪：{hint} · Esc 放弃", {
+                    hint: this.t("crop.hint", "在图上拖出要保留的区域"),
+                });
             return;
         }
-        const base = TOOL_HINTS[this.activeTool] ?? "";
+        // 每条提示都有自己的 hint.* 键，取不到英文时回退原中文
+        const base = TOOL_HINTS[this.activeTool]
+            ? this.t(`hint.${this.activeTool}`, TOOL_HINTS[this.activeTool])
+            : "";
         if (this.activeTool === "select" && this.selectedId) {
             const count = this.selectedIds.length;
             this.hint.textContent = count > 1
-                ? `${base} · 已选中 ${count} 个对象 · Ctrl+Z 可撤销对齐`
-                : `${base} · 已选中 1 个对象`;
+                ? this.tf("hint.selectedMany", "{base} · 已选中 {n} 个对象 · Ctrl+Z 可撤销对齐", {base, n: count})
+                : this.tf("hint.selectedOne", "{base} · 已选中 1 个对象", {base});
             return;
         }
         this.hint.textContent = base;
@@ -5557,32 +5603,38 @@ export class AnnotEditor {
         };
 
         // 颜色：小标题「颜色」+ 五颗圆点 + 一颗带十字的自定义圆球
-        set("group-colors", `<span class="annot-group__label">颜色</span>` + colors.map((hex, index) => `
+        set("group-colors", `<span class="annot-group__label">${this.t("group.color", "颜色")}</span>` + colors.map((hex, index) => `
                 <button type="button" class="annot-swatch2" data-preset="color" data-index="${index}"
-                    data-value="${hex}" title="${hex}" aria-label="第 ${index + 1} 个颜色 ${hex}"
+                    data-value="${hex}" title="${hex}"
+                    aria-label="${this.tf("a.nthColor", "第 {n} 个颜色 {hex}", {n: index + 1, hex})}"
                     style="background:${hex}"></button>`).join("") + this.customColorButton());
 
         // 线宽：小标题「粗细」+ 一条粗细不同的横线 + 数值
-        set("group-widths", `<span class="annot-group__label">粗细</span>` + lineWidths.map((width, index) => `
+        set("group-widths", `<span class="annot-group__label">${this.t("group.width", "粗细")}</span>` + lineWidths.map((width, index) => `
                 <button type="button" class="annot-preset-button" data-preset="lineWidth" data-index="${index}"
-                    data-value="${width}" title="第 ${index + 1} 档线宽 ${width}px"><span class="annot-line-sample"
+                    data-value="${width}"
+                    title="${this.tf("a.nthWidth", "第 {n} 档线宽 {v}px", {n: index + 1, v: width})}"><span class="annot-line-sample"
                     style="height:${Math.min(6, Math.max(1, width / 2))}px"></span><span>${width}px</span></button>`).join(""));
 
         // 线型：实线 / 虚线 / 点线 / 中心线（每档各自记间距）
-        set("group-lines", `<span class="annot-group__label">线型</span>` + DASH_ITEMS.map((item, index) => `
+        set("group-lines", `<span class="annot-group__label">${this.t("group.lineStyle", "线型")}</span>` + DASH_ITEMS.map((item, index) => `
                 <button type="button" class="annot-preset-button" data-preset="lineDash" data-index="${index}"
-                    data-value="${item.key}" title="${item.label}（间距 ${dashGaps[item.key]}px）">
-                    <span class="annot-line-demo annot-line-demo--${item.key}"></span><span>${item.label}</span></button>`).join(""));
+                    data-value="${item.key}"
+                    title="${this.tf("a.dashGap", "{label}（间距 {v}px）", {
+                        label: this.t(`dash.${item.key}`, item.label), v: dashGaps[item.key]})}">
+                    <span class="annot-line-demo annot-line-demo--${item.key}"></span><span>${this.t(`dash.${item.key}`, item.label)}</span></button>`).join(""));
 
         // 填充：四档不透明度
-        set("group-fills", `<span class="annot-group__label">填充</span>` + fillOpacities.map((value, index) => `
+        set("group-fills", `<span class="annot-group__label">${this.t("group.fill", "填充")}</span>` + fillOpacities.map((value, index) => `
                 <button type="button" class="annot-preset-button" data-preset="fillOpacity" data-index="${index}"
-                    data-value="${value}" title="第 ${index + 1} 档填充 ${Math.round(value * 100)}%">${Math.round(value * 100)}%</button>`).join(""));
+                    data-value="${value}"
+                    title="${this.tf("a.nthFill", "第 {n} 档填充 {v}%", {n: index + 1, v: Math.round(value * 100)})}">${Math.round(value * 100)}%</button>`).join(""));
 
         // 字号：四档数值
-        set("group-fonts", `<span class="annot-group__label">字号</span>` + fontSizes.map((size, index) => `
+        set("group-fonts", `<span class="annot-group__label">${this.t("group.fontSize", "字号")}</span>` + fontSizes.map((size, index) => `
                 <button type="button" class="annot-preset-button" data-preset="fontSize" data-index="${index}"
-                    data-value="${size}" title="第 ${index + 1} 档字号 ${size}px">${size}</button>`).join(""));
+                    data-value="${size}"
+                    title="${this.tf("a.nthFont", "第 {n} 档字号 {v}px", {n: index + 1, v: size})}">${size}</button>`).join(""));
 
         this.renderPresetSlot();
         this.renderPresetState();
@@ -5599,19 +5651,19 @@ export class AnnotEditor {
         if (!host) return;
         this.root?.classList.toggle("is-preset-edit", Boolean(this.presetEdit));
         const help = `<button type="button" class="annot-icon-button" data-action="help"
-            title="快捷键帮助" aria-label="快捷键帮助">${HELP_ICON}</button>`;
+            title="${this.t("tip.helpShortcuts", "快捷键帮助")}" aria-label="${this.t("tip.helpShortcuts", "快捷键帮助")}">${HELP_ICON}</button>`;
         if (this.presetEdit) {
             host.innerHTML =
                 `<button type="button" class="annot-btn annot-btn--mini" data-action="preset-cancel"
-                    title="取消：把刚才的修改全部还原">取消</button>` +
+                    title="${this.t("tip.cancelRevert", "取消：把刚才的修改全部还原")}">${this.t("action.close", "取消")}</button>` +
                 `<button type="button" class="annot-btn annot-btn--mini annot-btn--primary" data-action="preset-apply"
-                    title="应用：保留当前这套样式并记住">应用</button>` +
+                    title="${this.t("tip.applyKeep", "应用：保留当前这套样式并记住")}">${this.t("action.apply", "应用")}</button>` +
                 `<button type="button" class="annot-btn annot-btn--mini" data-action="preset-reset"
-                    title="恢复默认样式">恢复默认</button>` + help;
+                    title="${this.t("tip.resetStyle", "恢复默认样式")}">${this.t("action.reset", "恢复默认")}</button>` + help;
             host.classList.add("is-editing");
         } else {
             host.innerHTML = `<button type="button" class="annot-icon-button" data-action="settings"
-                title="自定义预设" aria-label="自定义预设">${SETTINGS_ICON}</button>` + help;
+                title="${this.t("tip.customPreset", "自定义预设")}" aria-label="${this.t("tip.customPreset", "自定义预设")}">${SETTINGS_ICON}</button>` + help;
             host.classList.remove("is-editing");
         }
     }
@@ -5744,31 +5796,36 @@ export class AnnotEditor {
             </div>`;
         const numRow = (label: string, key: string, min: number, max: number, unit: string, hint: string): string => `
             <div class="annot-num-row">
-                ${label ? `<span class="annot-num-row__label">${label}</span>` : ""}
+                ${label ? `<span class="annot-num-row__label">${this.trText(label)}</span>` : ""}
                 <input type="range" data-range="${key}" min="${min}" max="${max}" step="1" aria-label="${hint}">
                 <input type="number" class="annot-num-row__input" data-number="${key}"
-                    min="${min}" max="${max}" step="1" aria-label="${hint}数值">
+                    min="${min}" max="${max}" step="1"
+                    aria-label="${this.tf("a.numValue", "{label} value", {label: this.trText(hint)})}">
                 <span class="annot-num-row__unit">${unit}</span>
             </div>`;
 
         if (kind === "color") {
             const hex = this.presets.colors[index] ?? this.current.color;
-            pop.innerHTML = panel(`第 ${index + 1} 个颜色`, `<div data-role="slot-wheel"></div>`);
+            pop.innerHTML = panel(this.tf("a.nthColorPanel", "第 {n} 个颜色", {n: index + 1}),
+                `<div data-role="slot-wheel"></div>`);
             this.mountSlotWheel(hex, index);
         } else if (kind === "width") {
-            pop.innerHTML = panel(`第 ${index + 1} 个线条粗细`,
-                numRow("", "lineWidth", 1, 40, "px", "线条粗细"));
+            pop.innerHTML = panel(this.tf("a.nthWidthPanel", "第 {n} 个线条粗细", {n: index + 1}),
+                numRow("", "lineWidth", 1, 40, "px", this.t("attr.lineWidth", "线条粗细")));
         } else if (kind === "dash") {
             const item = DASH_ITEMS[index] ?? DASH_ITEMS[0];
-            pop.innerHTML = panel(`${item.label}的间距`,
-                numRow("间距", "lineDashGap", 1, 20, "px", `${item.label}间距`));
+            const dashName = this.t(`dash.${item.key}`, item.label);
+            pop.innerHTML = panel(this.tf("a.dashGapPanel", "{label}的间距", {label: dashName}),
+                numRow(this.t("attr.gap", "间距"), "lineDashGap", 1, 20, "px",
+                    this.tf("a.dashGapLabel", "{label}间距", {label: dashName})));
         } else if (kind === "fill") {
             // 只改这一档的不透明度；填充颜色不在这里动
-            pop.innerHTML = panel(`第 ${index + 1} 档填充`,
-                numRow("不透明度", "fillOpacity", 0, 100, "%", "填充不透明度"));
+            pop.innerHTML = panel(this.tf("a.nthFillPanel", "第 {n} 档填充", {n: index + 1}),
+                numRow(this.t("attr.opacity", "不透明度"), "fillOpacity", 0, 100, "%",
+                    this.t("attr.fillOpacity", "填充不透明度")));
         } else {
-            pop.innerHTML = panel(`第 ${index + 1} 档字号`,
-                numRow("", "fontSize", 8, 120, "px", "字号"));
+            pop.innerHTML = panel(this.tf("a.nthFontPanel", "第 {n} 档字号", {n: index + 1}),
+                numRow("", "fontSize", 8, 120, "px", this.t("attr.fontSize", "字号")));
         }
     }
 
@@ -5937,7 +5994,7 @@ export class AnnotEditor {
         return `<button type="button" class="annot-custom-color" data-role="custom-color"
             data-action="color-pop-toggle" aria-haspopup="dialog" aria-expanded="${this.colorPopOpen}"
             style="--annot-ball:${hex ?? "#FFFFFF"};--annot-ball-ink:${ink}"
-            title="自定义颜色：点开取色，或把常用色存成预设" aria-label="自定义颜色">
+            title="${this.t("tip.customColorPreset", "自定义颜色：点开取色，或把常用色存成预设")}" aria-label="${this.t("tip.customColor", "自定义颜色")}">
             <span class="annot-custom-color__cross" aria-hidden="true"></span></button>`;
     }
 
@@ -6008,23 +6065,25 @@ export class AnnotEditor {
         const title = target.kind === "prop"
             ? (target.prop === "textStrokeColor" ? "文本描边颜色"
                 : target.prop === "textBgColor" ? "文本背景颜色" : "对象颜色")
-            : target.kind === "extend-bg" ? "画布底色" : "自定义颜色";
+            : target.kind === "extend-bg"
+                ? this.t("extend.background", "画布底色")
+                : this.t("tip.customColor", "自定义颜色");
         // 「保存到预设 + 颜色预设」在所有取色弹窗里都给：
         // 顶栏主色、文本描边/背景、对象颜色、扩展画布的底色，各自有独立的一套
         const withSaved = true;
         return `
             <div class="annot-color-pop__head"><span>${title}</span>
                 <button type="button" class="annot-icon-btn" data-action="color-pop-close"
-                    aria-label="关闭取色弹窗">✕</button>
+                    aria-label="${this.t("a.closeColorPicker", "关闭取色弹窗")}">✕</button>
             </div>
             <div class="annot-color-pop__wheel" data-role="color-wheel"></div>
             ${withSaved ? `
             <div class="annot-color-pop__foot">
                 <button type="button" class="annot-btn annot-color-pop__save" data-action="color-save"
-                    title="把这个颜色存进下面的预设">保存到预设</button>
+                    title="${this.t("tip.saveColorToPreset", "把这个颜色存进下面的预设")}">${this.t("preset.saveTo", "保存到预设")}</button>
                 <span class="annot-color-pop__hint" data-role="color-pop-hint"></span>
             </div>
-            <div class="annot-color-pop__sub">颜色预设</div>
+            <div class="annot-color-pop__sub">${this.t("preset.colors", "颜色预设")}</div>
             <div class="annot-color-pop__presets" data-role="color-presets"></div>` : ""}`;
     }
 
@@ -6101,19 +6160,23 @@ export class AnnotEditor {
                 <div class="annot-color-preset${item === hex ? " is-active" : ""}" data-role="color-preset"
                     data-index="${index}" data-value="${item}" title="${item}">
                     <button type="button" class="annot-color-preset__swatch" data-action="color-preset-apply"
-                        data-value="${item}" style="background:${item}" aria-label="使用颜色 ${item}"></button>
+                        data-value="${item}" style="background:${item}"
+                        aria-label="${this.tf("a.useColor", "使用颜色 {n}", {n: item})}"></button>
                     <button type="button" class="annot-color-preset__remove" data-action="color-preset-remove"
-                        data-value="${item}" title="删除这个预设" aria-label="删除预设 ${item}">✕</button>
+                        data-value="${item}" title="${this.t("tip.deletePreset", "删除这个预设")}"
+                        aria-label="${this.tf("a.deletePreset", "删除预设 {n}", {n: item})}">✕</button>
                 </div>`).join("")
             : `<span class="annot-color-pop__empty">还没有预设：调好颜色后点「保存到预设」</span>`;
         const save = this.root?.querySelector<HTMLButtonElement>('[data-role="color-pop"] [data-action="color-save"]');
         if (save) {
             save.disabled = full;
-            save.textContent = full ? "预设已满" : "保存到预设";
+            save.textContent = full ? this.t("preset.full", "预设已满") : this.t("preset.saveTo", "保存到预设");
         }
         const hint = this.root?.querySelector<HTMLElement>('[data-role="color-pop-hint"]');
         if (hint) {
-            hint.textContent = full ? `最多 ${MAX_SAVED_COLORS} 个` : "点一下切换颜色，点 ✕ 删除";
+            hint.textContent = full
+                ? this.tf("preset.max", "最多 {n} 个", {n: MAX_SAVED_COLORS})
+                : this.t("preset.hint", "点一下切换颜色，点 ✕ 删除");
         }
     }
 
@@ -6198,8 +6261,8 @@ export class AnnotEditor {
         this.setActiveColorState(next);
         this.renderColorPresets();
         this.setStatus(next.saved.length > before
-            ? `已保存颜色 ${hex} 到预设`
-            : `颜色 ${hex} 已经在预设里了`);
+            ? this.tf("status.presetSaved", "已保存颜色 {hex} 到预设", {hex})
+            : this.tf("status.presetExists", "颜色 {hex} 已经在预设里了", {hex}));
     }
 
     private removeColorPreset(value: string): void {
@@ -6348,7 +6411,7 @@ export class AnnotEditor {
         };
         this.closeSlotPop();
         this.renderPresetSlot();
-        this.setStatus("自定义预设：调整后点「应用」保留，点「取消」全部还原");
+        this.setStatus(this.t("status.presetEdit", "自定义预设：调整后点「应用」保留，点「取消」全部还原"));
     }
 
     /** 三个按钮任意一个都会结束这个状态 */
@@ -6391,7 +6454,7 @@ export class AnnotEditor {
         this.renderPresetSlot();
         this.refreshPresetGroups();
         this.render();
-        this.setStatus(mode === "cancel" ? "已取消，刚才的修改都还原了"
+        this.setStatus(mode === "cancel" ? this.t("status.reverted", "已取消，刚才的修改都还原了")
             : mode === "reset" ? "已恢复默认样式" : "已应用并记住这套样式");
     }
 
@@ -6748,7 +6811,7 @@ export class AnnotEditor {
             case "distribute-x":
             case "distribute-y": {
                 if (items.length < 3) {
-                    this.setStatus("分布需要先选中 3 个以上对象", "error");
+                    this.setStatus(this.t("status.distributeNeed3", "分布需要先选中 3 个以上对象"), "error");
                     return;
                 }
                 const alongX = op === "distribute-x";
@@ -6776,7 +6839,8 @@ export class AnnotEditor {
         this.commit();
         this.render();
         const label = ALIGN_ACTIONS.find((item) => item.op === op)?.label ?? "对齐";
-        this.setStatus(`${label}：已整理 ${items.length} 个对象`);
+        this.setStatus(this.tf("status.aligned", "{label}：已整理 {n} 个对象", {
+            label: this.trText(label), n: items.length}));
     }
 
     private renderContextBar(): void {
@@ -6796,19 +6860,19 @@ export class AnnotEditor {
         // 最左侧两个常驻按钮：选择 / 平移。其它参数一律排在它们右边。
         const base = this.mobile
             ? ""
-            : `<div class="annot-context__base" role="group" aria-label="基础工具">` +
+            : `<div class="annot-context__base" role="group" aria-label="${this.t("a.basicTools", "基础工具")}">` +
             CONTEXT_TOOLS.map((item) => `
                 <button type="button" class="annot-context__tool${this.activeTool === item.tool ? " is-active" : ""}"
                     data-tool="${item.tool}" title="${item.title}" aria-label="${item.label}"
                     aria-pressed="${this.activeTool === item.tool}">${item.icon}</button>`).join("") +
             `<button type="button" class="annot-context__tool annot-context__tool--align${this.alignMode ? " is-active" : ""}"
-                data-action="align-mode" title="对齐：打开后可按住 Ctrl 点选 / 框选多个对象（Esc 退出）"
-                aria-label="对齐" aria-pressed="${this.alignMode}">${ALIGN_ICON}</button>` +
+                data-action="align-mode" title="${this.t("tip.alignCtrl", "对齐：打开后可按住 Ctrl 点选 / 框选多个对象（Esc 退出）")}"
+                aria-label="${this.t("a.align", "对齐")}" aria-pressed="${this.alignMode}">${ALIGN_ICON}</button>` +
             `</div>`;
         // 选中两个以上时，对齐按钮右边就地展开 8 个对齐 / 分布按钮
         const alignPanel = this.selectedIds.length >= 2
-            ? `<div class="annot-context__align" role="group" aria-label="对齐与分布">` +
-            `<span class="annot-context__title">已选 ${this.selectedIds.length} 个</span>` +
+            ? `<div class="annot-context__align" role="group" aria-label="${this.t("a.alignDistribute", "对齐与分布")}">` +
+            `<span class="annot-context__title">${this.tf("a.selectedCount", "已选 {n} 个", {n: this.selectedIds.length})}</span>` +
             ALIGN_ACTIONS.map((item) => `
                 <button type="button" class="annot-context__align-btn" data-action="align-op"
                     data-value="${item.op}" title="${item.hint}" aria-label="${item.label}">${item.icon}</button>`).join("") +
@@ -6817,7 +6881,7 @@ export class AnnotEditor {
         // 马赛克 / 模糊共用：开着的时候点一下画面，就能自动贴合文字或物体的轮廓
         const smartChip = `<button type="button" class="annot-context__chip${this.current.smartSelect ? " is-active" : ""}"
             data-action="smart-select" aria-pressed="${this.current.smartSelect}"
-            title="选区识别：开启后点一下画面上的文字或物体，自动贴合它的轮廓">选区识别</button>`;
+            title="${this.t("tip.regionDetect", "选区识别：开启后点一下画面上的文字或物体，自动贴合它的轮廓")}">${this.t("select.scan", "选区识别")}</button>`;
         const range = (key: string, label: string, min: number, max: number, value: number, unit = "") => `
             <label class="annot-context__item"><span>${label}</span>
                 <input type="range" data-ctx="${key}" min="${min}" max="${max}" value="${value}">
@@ -6830,7 +6894,7 @@ export class AnnotEditor {
             // 高亮的两种画法：点一下直接换，不用先选工具再进设置
             const mode = this.current.highlightMode === "rect" ? "rect" : "brush";
             html = `<span class="annot-context__label">类型</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="高亮模式">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.highlightMode", "高亮模式")}">` +
                 HIGHLIGHT_MODES.map((item) => `
                     <button type="button" class="annot-context__chip${item.key === mode ? " is-active" : ""}"
                         data-action="highlight-mode" data-value="${item.key}" title="${item.hint}"
@@ -6852,21 +6916,21 @@ export class AnnotEditor {
             const activeColor = (mode === "bg" ? bgColor : strokeColor).toUpperCase();
             const isWhite = activeColor === "#FFFFFF";
             const isBlack = activeColor === "#000000";
-            const modeChips = `<div class="annot-context__chips" role="group" aria-label="文本效果">` +
+            const modeChips = `<div class="annot-context__chips" role="group" aria-label="${this.t("a.textStyle", "文本效果")}">` +
                 TEXT_MODES.map((item) => `
                     <button type="button" class="annot-context__chip${mode === item.key ? " is-active" : ""}"
                         data-action="text-mode" data-value="${item.key}" title="${item.hint}"
                         aria-pressed="${mode === item.key}">${item.label}</button>`).join("") +
                 `</div>`;
-            const colorChips = `<div class="annot-context__chips annot-context__chips--text-colors" role="group" aria-label="文本颜色">` +
+            const colorChips = `<div class="annot-context__chips annot-context__chips--text-colors" role="group" aria-label="${this.t("a.textColor", "文本颜色")}">` +
                 `<button type="button" class="annot-swatch annot-swatch--flat${isWhite ? " is-active" : ""}"
-                    data-action="text-color" data-value="#FFFFFF" title="白色"
+                    data-action="text-color" data-value="#FFFFFF" title="${this.t("tip.white", "白色")}"
                     style="background:#FFFFFF"></button>` +
                 `<button type="button" class="annot-swatch annot-swatch--flat${isBlack ? " is-active" : ""}"
-                    data-action="text-color" data-value="#000000" title="黑色"
+                    data-action="text-color" data-value="#000000" title="${this.t("tip.black", "黑色")}"
                     style="background:#000000"></button>` +
                 `<button type="button" class="annot-swatch annot-swatch--custom${(!isWhite && !isBlack) ? " is-active" : ""}"
-                    data-action="text-color-custom" title="自定义颜色"
+                    data-action="text-color-custom" title="${this.t("tip.customColor", "自定义颜色")}"
                     style="background:${(!isWhite && !isBlack) ? activeColor : "conic-gradient(#F87171,#FBBF24,#34D399,#38BDF8,#A78BFA,#F87171)"}"></button>` +
                 `</div>`;
             const slider = mode === "bg"
@@ -6891,29 +6955,32 @@ export class AnnotEditor {
                 : LENGTH_UNITS.map(([v, t]) => [v, t] as [string, string]);
             // 界线与箭头只对长度标注有意义，角度模式一律不显示
             const lengthOnly = mode === "length"
-                ? `<div class="annot-context__chips" role="group" aria-label="尺寸界线">` +
+                ? `<div class="annot-context__chips" role="group" aria-label="${this.t("a.dimensionLines", "尺寸界线")}">` +
                     `<button type="button" class="annot-context__chip${showTicks ? " is-active" : ""}"
                         data-action="measure-ticks" aria-pressed="${showTicks}"
-                        title="尺寸界线：在测量线两端各画一道垂直短线，端点可拖动改长短">尺寸界线</button>` +
+                        title="${this.t("tip.dimensionLines", "尺寸界线：在测量线两端各画一道垂直短线，端点可拖动改长短")}">尺寸界线</button>` +
                     `</div>` +
                     // 箭头：直接照搬箭头工具那一排图形按钮（无箭头 / 基础 / 燕尾 / 开放 / 菱形 / 圆形）
-                    `<div class="annot-context__chips annot-context__chips--heads" role="group" aria-label="箭头样式">` +
+                    `<div class="annot-context__chips annot-context__chips--heads" role="group" aria-label="${this.t("a.arrowStyle", "箭头样式")}">` +
                     ARROW_HEADS.map((item) => `
                         <button type="button" class="annot-context__tool${head === item.key ? " is-active" : ""}"
                             data-action="measure-head" data-value="${item.key}"
-                            title="${item.label}：${item.hint}" aria-label="${item.label}"
+                            title="${this.tf("a.headLabel", "{label}：{hint}", {
+                                label: this.t(`arrowHead.${item.key}`, item.label),
+                                hint: this.t(`arrowHeadHint.${item.key}`, item.hint)})}"
+                            aria-label="${this.t(`arrowHead.${item.key}`, item.label)}"
                             aria-pressed="${head === item.key}">${ARROW_HEAD_ICONS[item.key]}</button>`).join("") +
                     `</div>`
                 : "";
             html = `<span class="annot-context__label">类型</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="标注类型">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.dimensionType", "标注类型")}">` +
                 [["length", "长度"], ["angle", "角度"]].map(([key, label]) => `
                     <button type="button" class="annot-context__chip${mode === key ? " is-active" : ""}"
                         data-action="measure-mode" data-value="${key}"
                         aria-pressed="${mode === key}">${label}</button>`).join("") +
                 `</div>` + lengthOnly +
                 `<label class="annot-context__item annot-context__item--select"><span>单位</span>
-                    <select class="annot-context__select" data-ctx="measureUnit" aria-label="标注单位">
+                    <select class="annot-context__select" data-ctx="measureUnit" aria-label="${this.t("a.unit", "标注单位")}">
                         ${unitOptions.map(([v, t]) =>
                             `<option value="${v}"${unit === v ? " selected" : ""}>${t}</option>`).join("")}
                     </select></label>`;
@@ -6933,7 +7000,7 @@ export class AnnotEditor {
             const maskColor = spot
                 ? spot.style.spotlightColor ?? "black" : this.current.spotlightColor;
             html = `<span class="annot-context__label">类型</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="遮罩颜色">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.maskColor", "遮罩颜色")}">` +
                 SPOTLIGHT_COLORS.map((item) => `
                     <button type="button" class="annot-context__chip annot-context__chip--mask${item.key === maskColor ? " is-active" : ""}"
                         data-action="spotlight-color" data-value="${item.key}" title="${item.hint}"
@@ -6941,7 +7008,7 @@ export class AnnotEditor {
                 `</div>` +
                 range("spotlightOpacity", "暗度", 10, 95, darkness, "%") +
                 `<span class="annot-context__title">形状</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="遮挡形状">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.maskShape", "遮挡形状")}">` +
                 SPOTLIGHT_SHAPES.map((item) => `
                     <button type="button" class="annot-context__chip${item.key === shape ? " is-active" : ""}"
                         data-action="spotlight-shape" data-value="${item.key}" title="${item.hint}"
@@ -6955,14 +7022,14 @@ export class AnnotEditor {
             const shape = lens
                 ? (lens.geometry as MagnifierGeometry).shape ?? "ellipse" : this.current.magnifierShape;
             html = `<span class="annot-context__label">倍率</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="放大倍数">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.magnification", "放大倍数")}">` +
                 MAGNIFIER_ZOOMS.map((value) => `
                     <button type="button" class="annot-context__chip${Math.abs(value - zoom) < 0.01 ? " is-active" : ""}"
-                        data-action="magnifier-zoom" data-value="${value}" title="放大 ${value} 倍"
+                        data-action="magnifier-zoom" data-value="${value}" title="${this.t("a.zoomFactor", "放大 {n} 倍").replace("{n}", String(value))}"
                         aria-pressed="${Math.abs(value - zoom) < 0.01}">${value}x</button>`).join("") +
                 `</div>` +
                 `<span class="annot-context__title">形状</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="显示框形状">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.frameShape", "显示框形状")}">` +
                 MAGNIFIER_SHAPES.map((item) => `
                     <button type="button" class="annot-context__chip${item.key === shape ? " is-active" : ""}"
                         data-action="magnifier-shape" data-value="${item.key}" title="${item.hint}"
@@ -6989,7 +7056,7 @@ export class AnnotEditor {
             const roundOn = numberObject
                 ? numberObject.style.bubbleRound !== false : this.current.numberRound;
             const bubbleChips = `<span class="annot-context__title">样式</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="序号样式">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.numberStyle", "序号样式")}">` +
                 NUMBER_BUBBLES.map((item) => `
                     <button type="button" class="annot-context__chip annot-context__chip--bubble${
                         bubble === item.key ? " is-active" : ""}"
@@ -7001,15 +7068,15 @@ export class AnnotEditor {
             // 圆头不再是「圆 / 尖」二选一，改成和箭头一样的单按钮开关，摆在工具栏最末
             const roundToggle = `<button type="button" class="annot-context__toggle${roundOn ? " is-active" : ""}"
                 data-action="number-round-toggle" aria-pressed="${roundOn}"
-                title="线端与折角是否圆润：开了是圆头，关掉是尖角平口">圆线</button>`;
+                title="${this.t("tip.roundedEnds", "线端与折角是否圆润：开了是圆头，关掉是尖角平口")}">圆线</button>`;
             const leaderChips = `<span class="annot-context__title">引线</span>` +
-                `<div class="annot-context__chips" role="group" aria-label="引线开关">` +
+                `<div class="annot-context__chips" role="group" aria-label="${this.t("a.leaderLine", "引线开关")}">` +
                 `<button type="button" class="annot-context__chip${leaderOn ? " is-active" : ""}"
                     data-action="number-leader" data-value="on" aria-pressed="${leaderOn}"
-                    title="尖头之外再拉一条细引线">开</button>` +
+                    title="${this.t("tip.leaderLine", "尖头之外再拉一条细引线")}">开</button>` +
                 `<button type="button" class="annot-context__chip${leaderOn ? "" : " is-active"}"
                     data-action="number-leader" data-value="off" aria-pressed="${!leaderOn}"
-                    title="只保留尖头，不拉引线">关</button>` +
+                    title="${this.t("tip.tipOnly", "只保留尖头，不拉引线")}">关</button>` +
                 `</div>`;
             const numberStyle = numberObject?.style;
             const swatch = (prop: string, hex: string, title: string): string =>
@@ -7028,12 +7095,12 @@ export class AnnotEditor {
                 `<div class="annot-arrow-picker${this.numberStyleOpen ? " is-open" : ""}"
                     data-role="number-style-picker">` +
                 `<button type="button" class="annot-arrow-picker__button" data-action="number-style-toggle" ` +
-                `aria-haspopup="listbox" aria-expanded="${this.numberStyleOpen}" title="引线箭头的端点样式">` +
+                `aria-haspopup="listbox" aria-expanded="${this.numberStyleOpen}" title="${this.t("tip.leaderEndStyle", "引线箭头的端点样式")}">` +
                 `<span class="annot-arrow-picker__label" data-role="number-style-label">${styleLabel}</span>` +
                 `<span class="annot-arrow-picker__icon" aria-hidden="true">${ARROW_HEAD_ICONS[numberHead]}</span>` +
                 CHEVRON_DOWN_ICON +
                 `</button>` +
-                `<div class="annot-arrow-picker__menu" role="listbox" aria-label="箭头样式">` +
+                `<div class="annot-arrow-picker__menu" role="listbox" aria-label="${this.t("a.arrowStyle", "箭头样式")}">` +
                 ARROW_HEADS.filter((item) => item.key !== "none").map((item) => `
                     <button type="button" class="annot-arrow-picker__item${item.key === numberHead ? " is-active" : ""}"
                         role="option" aria-selected="${item.key === numberHead}"
@@ -7047,13 +7114,13 @@ export class AnnotEditor {
                 `<div class="annot-arrow-picker annot-picker--text${this.numberFormatOpen ? " is-open" : ""}"
                     data-role="number-format-picker">` +
                 `<button type="button" class="annot-arrow-picker__button" data-action="number-format-toggle" ` +
-                `aria-haspopup="listbox" aria-expanded="${this.numberFormatOpen}" title="编号的显示格式">` +
+                `aria-haspopup="listbox" aria-expanded="${this.numberFormatOpen}" title="${this.t("tip.numberFormat", "编号的显示格式")}">` +
                 `<span class="annot-arrow-picker__label">${formatItem.short}</span>` +
                 `<span class="annot-arrow-picker__icon annot-arrow-picker__icon--chip"
                     data-role="number-format-chip" aria-hidden="true">${formatItem.chip}</span>` +
                 CHEVRON_DOWN_ICON +
                 `</button>` +
-                `<div class="annot-arrow-picker__menu" role="listbox" aria-label="编号格式">` +
+                `<div class="annot-arrow-picker__menu" role="listbox" aria-label="${this.t("a.numberFormat", "编号格式")}">` +
                 NUMBER_FORMATS.map((item) => `
                     <button type="button" class="annot-arrow-picker__item${item.key === format ? " is-active" : ""}"
                         role="option" aria-selected="${item.key === format}"
@@ -7079,12 +7146,12 @@ export class AnnotEditor {
             const typePicker = `<div class="annot-arrow-picker${this.arrowTypePickerOpen ? " is-open" : ""}"
                     data-role="arrow-type-picker">` +
                 `<button type="button" class="annot-arrow-picker__button" data-action="arrow-type-toggle" ` +
-                `aria-haspopup="listbox" aria-expanded="${this.arrowTypePickerOpen}" title="选择箭头类型">` +
+                `aria-haspopup="listbox" aria-expanded="${this.arrowTypePickerOpen}" title="${this.t("tip.chooseArrowType", "选择箭头类型")}">` +
                 `<span class="annot-arrow-picker__label">${typeLabel}</span>` +
                 `<span class="annot-arrow-picker__icon" aria-hidden="true">${ARROW_TYPE_ICONS[kind.type]}</span>` +
                 CHEVRON_DOWN_ICON +
                 `</button>` +
-                `<div class="annot-arrow-picker__menu" role="listbox" aria-label="箭头类型">` +
+                `<div class="annot-arrow-picker__menu" role="listbox" aria-label="${this.t("a.arrowType", "箭头类型")}">` +
                 ARROW_TYPES.map((item) => `
                     <button type="button" class="annot-arrow-picker__item${item.key === kind.type ? " is-active" : ""}"
                         role="option" aria-selected="${item.key === kind.type}"
@@ -7099,7 +7166,10 @@ export class AnnotEditor {
                 const enabled = headEnabled(kind.type, item.key);
                 return `<button type="button" class="annot-arrow-chip${on ? " is-active" : ""}${enabled ? "" : " is-disabled"}"
                     data-action="arrow-style-pick" data-value="${item.key}"
-                    title="${enabled ? item.hint : `${item.label}（当前类型用不了）`}"
+                    title="${enabled
+                        ? this.t(`arrowHeadHint.${item.key}`, item.hint)
+                        : this.tf("a.unavailable", "{label}（当前类型用不了）",
+                            {label: this.t(`arrowHead.${item.key}`, item.label)})}"
                     aria-label="${item.label}" aria-pressed="${on}"
                     ${enabled ? "" : "disabled"}>${ARROW_HEAD_ICONS[item.key]}</button>`;
             };
@@ -7109,7 +7179,7 @@ export class AnnotEditor {
                 `<div class="annot-arrow-group" data-role="arrow-head-group">${ARROW_HEADS.map(headChip).join("")}</div>` +
                 `<button type="button" class="annot-context__toggle${rounded ? " is-active" : ""}"
                     data-action="arrow-rounded" aria-pressed="${rounded}"
-                    title="线端与折角是否圆润：开了是圆线，关掉是方头尖角">圆线</button>`;
+                    title="${this.t("tip.roundedSquare", "线端与折角是否圆润：开了是圆线，关掉是方头尖角")}">圆线</button>`;
         } else if (type === "rect") {
             // 与 ShareX 一致：只有矩形有圆角。
             // 和箭头一样——画完仍选中时就该改这一支，所以直接用当前选中对象。
@@ -7119,16 +7189,17 @@ export class AnnotEditor {
             html = `<span class="annot-context__title">圆角</span>` +
                 `<div class="annot-corner-picker${this.cornerPickerOpen ? " is-open" : ""}" data-role="corner-picker">` +
                 `<button type="button" class="annot-corner-picker__button" data-action="corner-picker-toggle" ` +
-                `aria-haspopup="listbox" aria-expanded="${this.cornerPickerOpen}" title="设置矩形四个角的圆角半径">` +
+                `aria-haspopup="listbox" aria-expanded="${this.cornerPickerOpen}" title="${this.t("tip.cornerRadius", "设置矩形四个角的圆角半径")}">` +
                 `<span class="annot-corner-picker__value" data-role="corner-value">${radius}</span>` +
                 `<span class="annot-corner-picker__icon" aria-hidden="true">${cornerRadiusIcon(radius)}</span>` +
                 CHEVRON_DOWN_ICON +
                 `</button>` +
-                `<div class="annot-corner-picker__menu" role="listbox" aria-label="圆角半径">` +
+                `<div class="annot-corner-picker__menu" role="listbox" aria-label="${this.t("a.cornerRadius", "圆角半径")}">` +
                 CORNER_RADIUS_OPTIONS.map((value) => `
                     <button type="button" class="annot-corner-picker__item${value === radius ? " is-active" : ""}"
                         role="option" aria-selected="${value === radius}"
-                        data-action="corner-radius-pick" data-value="${value}" title="圆角 ${value} px">
+                        data-action="corner-radius-pick" data-value="${value}"
+                        title="${this.tf("a.cornerPx", "圆角 {n} px", {n: value})}">
                         <span class="annot-corner-picker__icon" aria-hidden="true">${cornerRadiusIcon(value)}</span>
                         <span class="annot-corner-picker__item-label">${value}</span>
                     </button>`).join("") +
@@ -7142,7 +7213,9 @@ export class AnnotEditor {
             // 工具名由「名称区」统一显示；收口状态只留在按钮的悬停提示里
             html = `<button type="button" class="annot-context__toggle${round ? " is-active" : ""}"
                     data-action="line-round" aria-pressed="${round}"
-                    title="${round ? "圆头收口" : "方头收口"}：点了切换线端是否圆润">圆线</button>`;
+                    title="${round
+                        ? this.t("a.roundCapOn", "圆头收口：点了切换线端是否圆润")
+                        : this.t("a.roundCapOff", "方头收口：点了切换线端是否圆润")}">${this.t("a.roundLine", "圆线")}</button>`;
         } else if (this.cropMode) {
             // 裁剪没有任何可调参数：悬浮条只留左侧常驻两颗，不再挂提示文字
             html = "";
@@ -7155,8 +7228,9 @@ export class AnnotEditor {
         // 顺便避免悬浮条被撑得比窗口还宽。分割线也只在真有参数时才出现。
         // 三区：常驻工具 | 工具名称 | 该工具的参数。两处都用 1px 竖线隔开，
         // 名称是这一栏的一级标题，参数是它的子项。
-        const nameBlock = !this.cropMode && TOOL_NAME[type]
-            ? `<span class="annot-context__name">${TOOL_NAME[type]}</span>`
+        const toolLabel = TOOL_NAME[type] ? this.t(`tool.${type}`, TOOL_NAME[type]) : "";
+        const nameBlock = !this.cropMode && toolLabel
+            ? `<span class="annot-context__name">${toolLabel}</span>`
             : "";
         const rest = (nameBlock || html) && this.selectedIds.length < 2
             ? `<span class="annot-context__sep" aria-hidden="true"></span>` + nameBlock +
@@ -7493,7 +7567,8 @@ export class AnnotEditor {
         const label = this.escapeFont(fontLabelOf(current));
         const open = this.fontPopOpen;
         const trigger = `<button type="button" class="${mobile ? "annot-mobile-font" : "annot-context__arrow annot-context__font"}${open ? " is-open" : ""}"
-            data-action="font-pop" aria-haspopup="listbox" aria-expanded="${open}" title="字体：${label}">
+            data-action="font-pop" aria-haspopup="listbox" aria-expanded="${open}"
+            title="${this.tf("a.fontFamily", "字体：{n}", {n: this.fontLabel(label)})}">
             <span class="annot-font-name">${label}</span>
             <span class="annot-font-caret" aria-hidden="true">▾</span></button>`;
         return `<div class="annot-font-wrap">${trigger}${open ? this.fontPopHtml(current, mobile) : ""}</div>`;
@@ -7512,11 +7587,11 @@ export class AnnotEditor {
         const mine = this.uploadedFonts.map((font) => item(font.family, font.label)).join("");
         const systems = this.systemFonts.map((font) => item(font.family, font.label)).join("");
         return `<div class="annot-font-pop${mobile ? " annot-font-pop--mobile" : ""}" data-role="font-pop"
-            role="listbox" aria-label="字体">
+            role="listbox" aria-label="${this.t("a.font", "字体")}">
             <button type="button" class="annot-font-upload" data-action="font-upload">
                 <span class="annot-font-plus" aria-hidden="true">＋</span>上传字体</button>
             ${mine ? `<div class="annot-font-list">${mine}</div>` : ""}
-            <div class="annot-font-list annot-font-list--default">${item("", defaultFontLabel())}</div>
+            <div class="annot-font-list annot-font-list--default">${item("", this.fontLabel(defaultFontLabel()))}</div>
             <div class="annot-font-sep">系统字体</div>
             <div class="annot-font-list">${systems || `<div class="annot-font-empty">没有读到系统字体</div>`}</div>
         </div>`;
@@ -8095,8 +8170,8 @@ export class AnnotEditor {
         // 旋转后画布宽高对调，重新适应窗口，保证整张图仍然完整可见
         this.fitView();
         this.setStatus(direction > 0
-            ? "已向右旋转 90°，标注跟着一起转；保存时会写回笔记里的图片"
-            : "已向左旋转 90°，标注跟着一起转；保存时会写回笔记里的图片");
+            ? this.t("status.rotatedCw", "已向右旋转 90°，标注跟着一起转；保存时会写回笔记里的图片")
+            : this.t("status.rotatedCcw", "已向左旋转 90°，标注跟着一起转；保存时会写回笔记里的图片"));
     }
 
     /** 翻转画面；文字保持正向可读（不镜像字形），位置照常跟随 */
@@ -8115,8 +8190,8 @@ export class AnnotEditor {
         this.commit();
         this.fitView();
         this.setStatus(axis === "x"
-            ? "已水平翻转画面；保存时会写回笔记里的图片"
-            : "已垂直翻转画面；保存时会写回笔记里的图片");
+            ? this.t("status.flipH", "已水平翻转画面；保存时会写回笔记里的图片")
+            : this.t("status.flipV", "已垂直翻转画面；保存时会写回笔记里的图片"));
     }
 
     /**
@@ -8166,8 +8241,8 @@ export class AnnotEditor {
         this.updateCropBar();
         this.render();
         this.setStatus(entered.expanded
-            ? "再裁剪：完整原图已铺回，灰色是上次裁掉的部分；拖四角 / 四边把框放大就能找回，点「恢复整张原图」可一次全要"
-            : "裁剪：框已铺满整张图，拖四角 / 四边收小到要保留的范围；按 Delete 可清掉框重新框选，回车确认");
+            ? this.t("status.cropExpanded", "再裁剪：完整原图已铺回，灰色是上次裁掉的部分；拖四角 / 四边把框放大就能找回，点「恢复整张原图」可一次全要")
+            : this.t("status.cropFull", "裁剪：框已铺满整张图，拖四角 / 四边收小到要保留的范围；按 Delete 可清掉框重新框选，回车确认"));
     }
 
     /** 「恢复整张原图」：把框放到最大可恢复范围 */
@@ -8181,7 +8256,7 @@ export class AnnotEditor {
         this.syncCropRatios();
         this.updateCropBar();
         this.renderOverlay();
-        this.setStatus("已扩到整张原图的范围：点 ✓ / 回车确认");
+        this.setStatus(this.t("status.cropFullRange", "已扩到整张原图的范围：点 ✓ / 回车确认"));
     }
 
     /** 取消 / 退出裁剪：把进入前的画布、标注坐标、裁剪窗口原样还回去 */
@@ -8341,13 +8416,13 @@ export class AnnotEditor {
         if (!this.cropMode || !raw || !session) return;
         const rect = this.normalizeCrop(raw);
         if (rect.width < MIN_CROP_SIZE || rect.height < MIN_CROP_SIZE) {
-            this.setStatus("裁剪范围太小了，请拖一个更大的区域");
+            this.setStatus(this.t("status.cropTooSmall", "裁剪范围太小了，请拖一个更大的区域"));
             return;
         }
         // 框还停在进来时的位置：等于什么都没改，原样退出
         if (session.unchanged(rect)) {
             this.cancelCrop();
-            this.setStatus("范围没变，已保持原样");
+            this.setStatus(this.t("status.cropUnchanged", "范围没变，已保持原样"));
             return;
         }
         const baked = session.bake(rect);
@@ -8368,7 +8443,8 @@ export class AnnotEditor {
         this.applyCanvas();
         this.commit();
         this.fitView();
-        this.setStatus(`已裁剪为 ${this.scene.canvas.width} × ${this.scene.canvas.height} px；框外的画面已收起，保存后正文里也是这个范围`);
+        this.setStatus(this.tf("status.cropped", "已裁剪为 {w} × {h} px；框外的画面已收起，保存后正文里也是这个范围", {
+            w: this.scene.canvas.width, h: this.scene.canvas.height}));
     }
 
     /** 把拖拽得到的两点整理成「左上角 + 正宽高」，并限制在画布内、对齐到整像素 */
@@ -8410,8 +8486,9 @@ export class AnnotEditor {
         const size = bar.querySelector<HTMLElement>('[data-role="crop-size"]');
         if (size) {
             size.textContent = box
-                ? `保留 ${Math.max(0, box.width)} × ${Math.max(0, box.height)} px${suffix}`
-                : "拖出要保留的区域";
+                ? this.tf("crop.sizeKeep", "保留 {w} × {h} px{suffix}", {
+                    w: Math.max(0, box.width), h: Math.max(0, box.height), suffix})
+                : this.t("crop.dragArea", "拖出要保留的区域");
         }
         const apply = bar.querySelector<HTMLButtonElement>('[data-action="crop-apply"]');
         if (apply) apply.disabled = !box || box.width < MIN_CROP_SIZE || box.height < MIN_CROP_SIZE;
@@ -8454,9 +8531,15 @@ export class AnnotEditor {
         this.updateCropBar();
         this.renderOverlay();
         if (this.cropAspect) {
-            this.setStatus(`已锁定 ${preset.label}${preset.key === "source" ? "（图片原始比例）" : ""}：拖手柄时会自动保持`);
+            // 原图比例单独一条，避免读成「Locked to Original (original ratio)」
+            if (preset.key === "source") {
+                this.setStatus(this.t("status.cropRatioOriginalLocked", "已锁定原图比例：拖手柄时会自动保持"));
+            } else {
+                const name = this.t(`cropRatio.${preset.key}`, preset.label);
+                this.setStatus(this.tf("status.cropRatioLocked", "已锁定 {name}：拖手柄时会自动保持", {name}));
+            }
         } else {
-            this.setStatus("比例已放开：可以任意拖着裁");
+            this.setStatus(this.t("status.cropRatioFree", "比例已放开：可以任意拖着裁"));
         }
     }
 
@@ -8509,10 +8592,10 @@ export class AnnotEditor {
             const editable = isDirEditable(state, dir);
             input.disabled = !editable;
             input.title = editable
-                ? "填这个方向的扩展量"
+                ? this.t("extend.inputHint", "填这个方向的扩展量")
                 : state.dirs[dir]
-                    ? "已连接：改第一个选中的框即可同步"
-                    : "没选这个方向，先点上面的箭头";
+                    ? this.t("extend.inputLinked", "已连接：改第一个选中的框即可同步")
+                    : this.t("extend.inputLocked", "没选这个方向，先点上面的箭头");
             input.closest<HTMLElement>(".annot-amount")?.classList.toggle("is-locked", !editable);
         }
         for (const button of panel.querySelectorAll<HTMLElement>('[data-action="toggle-link"]')) {
@@ -8542,14 +8625,16 @@ export class AnnotEditor {
             custom2.dataset.color = color ?? "";
             // 图标用 currentColor：深底给白图标、浅底给深图标
             custom2.style.color = color ? this.readableTextOn(color) : "";
-            custom2.setAttribute("aria-label", color ? `吸管取色（当前 ${color}）` : "吸管取色");
+            custom2.setAttribute("aria-label", color
+                ? this.tf("a.pickerCurrent", "吸管取色（当前 {hex}）", {hex: color})
+                : this.t("a.pickColor", "吸管取色"));
             custom2.classList.toggle("is-active", state.slot === "custom2");
         }
         const tip = panel.querySelector<HTMLElement>('[data-role="extend-tip"]');
         if (tip) {
             const bg = backgroundForState(state);
             tip.textContent = bg
-                ? `扩出来的区域会铺上 ${bg} 底色。`
+                ? this.tf("extend.tipFilled", "扩出来的区域会铺上 {bg} 底色。", {bg})
                 : "透明＝不铺色；白/黑/自定义＝给扩出来的区域铺底色。吸管可以直接吸图片上的颜色。";
         }
     }
@@ -8575,7 +8660,7 @@ export class AnnotEditor {
         saveExtendState(this.extendState);
         this.syncExtendPanel();
         if (!hasAnyDirection(this.extendState)) {
-            this.setStatus("至少要选一个方向，四个框才可以用");
+            this.setStatus(this.t("status.extendNeedDir", "至少要选一个方向，四个框才可以用"));
         }
     }
 
@@ -8588,7 +8673,7 @@ export class AnnotEditor {
         const active = EXTEND_DIRS.filter((dir) => this.extendState.dirs[dir]);
         if (!active.length) {
             // 一个方向都没选时无从连接，先让用户挑方向
-            this.setStatus("先点箭头选一个扩展方向，再决定要不要连接");
+            this.setStatus(this.t("status.extendPickDir", "先点箭头选一个扩展方向，再决定要不要连接"));
             return;
         }
         const next = !this.extendState.link;
@@ -8600,10 +8685,12 @@ export class AnnotEditor {
         }
         saveExtendState(this.extendState);
         this.syncExtendPanel();
-        const names = active.map((dir) => DIR_NAMES[dir]).join("、");
+        const dirName = (dir: ExtendDir): string => this.t(`extend.${dir}`, DIR_NAMES[dir]);
+        const names = active.map(dirName).join(this.t("status.listSep", "、"));
         this.setStatus(next
-            ? `${names} 已连接：改 ${DIR_NAMES[active[0]]} 那个框即可同步`
-            : "已取消连接：选中的方向可以分别设置");
+            ? this.tf("status.extendLinked", "{names} 已连接：改 {dir} 那个框即可同步",
+                {names, dir: dirName(active[0])})
+            : this.t("status.extendUnlinked", "已取消连接：选中的方向可以分别设置"));
     }
 
     /** 选底色槽位（透明 / 白 / 黑 / 自定义色 / 吸管取到的色） */
@@ -8623,7 +8710,9 @@ export class AnnotEditor {
             if (next) this.extendState.margin = this.extendState.sides.top;
             saveExtendState(this.extendState);
             this.syncExtendPanel();
-            this.setStatus(next ? "四周同步：四个方向共用第一个框的数值" : "已取消四周同步：先选方向，再分别填数值");
+            this.setStatus(next
+                ? this.t("status.extendLinkOn", "四周同步：四个方向共用第一个框的数值")
+                : this.t("status.extendLinkOff", "已取消四周同步：先选方向，再分别填数值"));
             return;
         }
         if (!EXTEND_DIRS.includes(dir as ExtendDir)) return;
@@ -8633,12 +8722,12 @@ export class AnnotEditor {
     private applyExtend(): void {
         const state = this.extendState;
         if (!hasAnyDirection(state)) {
-            this.setStatus("先选一个扩展方向（↑ ↓ ← → 或「四周」）");
+            this.setStatus(this.t("status.extendChooseDirFirst", "先选一个扩展方向（↑ ↓ ← → 或「四周」）"));
             return;
         }
         const margins = marginsForState(state);
         if (!margins.top && !margins.right && !margins.bottom && !margins.left) {
-            this.setStatus("扩展数值要大于 0");
+            this.setStatus(this.t("status.extendPositive", "扩展数值要大于 0"));
             return;
         }
         // 标注整体跟着底图平移：只扩左边时，所有标注往右挪，相对位置不变
@@ -8651,20 +8740,25 @@ export class AnnotEditor {
         this.applyCanvas();
         this.commit();
         this.fitView();
+        const part = (dir: ExtendDir, value: number): string =>
+            this.tf("extend.part", "{dir} {n}", {dir: this.t(`extend.${dir}`, DIR_NAMES[dir]), n: value});
         const parts: string[] = [];
-        if (margins.top) parts.push(`上 ${margins.top}`);
-        if (margins.bottom) parts.push(`下 ${margins.bottom}`);
-        if (margins.left) parts.push(`左 ${margins.left}`);
-        if (margins.right) parts.push(`右 ${margins.right}`);
-        const bg = canvas.background ? `，底色 ${canvas.background}` : "，保持透明";
-        this.setStatus(`已扩展（${parts.join(" / ")} px）${bg}；保存时会写回笔记里的图片`);
+        if (margins.top) parts.push(part("top", margins.top));
+        if (margins.bottom) parts.push(part("bottom", margins.bottom));
+        if (margins.left) parts.push(part("left", margins.left));
+        if (margins.right) parts.push(part("right", margins.right));
+        const bg = canvas.background
+            ? this.tf("status.extendWithBg", "，底色 {hex}", {hex: canvas.background})
+            : this.t("status.extendNoBg", "，保持透明");
+        this.setStatus(this.tf("status.extended", "已扩展（{parts} px）{bg}；保存时会写回笔记里的图片", {
+            parts: parts.join(" / "), bg}));
     }
 
     // ---------------------------------------------------------------- 吸管取色
     private startPickColor(): void {
         this.pickMode = true;
         this.root?.classList.add("is-picking");
-        this.setStatus("吸管：在图片上点一下取色，Esc 取消");
+        this.setStatus(this.t("status.pickerHint", "吸管：在图片上点一下取色，Esc 取消"));
     }
 
     private stopPickColor(): void {
@@ -8700,14 +8794,14 @@ export class AnnotEditor {
         const color = this.pickColorAt(e);
         this.stopPickColor();
         if (!color) {
-            this.setStatus("没能取到颜色（位置在图外，或底图不允许读取像素）", "error");
+            this.setStatus(this.t("status.pickerFailed", "没能取到颜色（位置在图外，或底图不允许读取像素）"), "error");
             return;
         }
         this.extendState.custom2 = color;
         this.extendState.slot = "custom2";
         saveExtendState(this.extendState);
         this.syncExtendPanel();
-        this.setStatus(`吸到颜色 ${color}，扩展时会铺这个底色`);
+        this.setStatus(this.tf("status.pickedColor", "吸到颜色 {hex}，扩展时会铺这个底色", {hex: color}));
     }
 
     // ---------------------------------------------------------------- 持久化
@@ -8747,8 +8841,12 @@ export class AnnotEditor {
             this.fitAfterLayout();
             this.render();
             this.setStatus(this.openedFromPackage
-                ? `已从图片里恢复 ${this.scene.objects.length} 个标注，可以继续编辑`
-                : `已还原 ${this.scene.objects.length} 个标注`);
+                ? this.plural(this.scene.objects.length,
+                    ["status.restoredFromImageOne", "已从图片里恢复 1 个标注，可以继续编辑"],
+                    ["status.restoredFromImage", "已从图片里恢复 {n} 个标注，可以继续编辑"])
+                : this.plural(this.scene.objects.length,
+                    ["status.restoredOne", "已还原 1 个标注"],
+                    ["status.restored", "已还原 {n} 个标注"]));
         } catch {
             // 读取失败不阻止继续编辑，按空白画布处理
         }
@@ -8884,18 +8982,142 @@ export class AnnotEditor {
             // 通知文档预览层清掉旧缓存：新封装的图片天生带标注，不需要再叠一层
             notifySceneSaved(this.scene.blockId, this.scene.assetPath);
             // 全删光也照样保存（把空白成品写回去），提示别说成「0 个标注」
-            const summary = count > 0 ? `${count} 个标注已保存。` : "标注已清空。";
-            showMessage(`${summary}编辑信息单独记录，支持再次编辑。`, 4000, "info");
+            const summary = count > 0
+                ? this.plural(count, ["status.savedCountOne", "1 个标注已保存。"], ["status.savedCount", "{n} 个标注已保存。"])
+                : this.t("status.savedEmpty", "标注已清空。");
+            showMessage(this.tf("status.savedNote", "{summary}编辑信息单独记录，支持再次编辑。", {summary}),
+                4000, "info");
             this.close();
         } catch (error) {
-            showMessage(`保存失败，编辑器保持打开以免丢失标注：${String(error)}`, 6000, "error");
+            // 底层模块抛的字符串已在抛出点翻好；这里只去掉 Error: 前缀
+            const detail = error instanceof Error ? error.message : String(error);
+            showMessage(this.tf("status.saveFailed", "保存失败，编辑器保持打开以免丢失标注：{error}",
+                {error: detail}), 6000, "error");
         }
     }
 
     /** 导出 PNG：按画布尺寸合成底图 + 对象层，上传成新资源并插入当前笔记 */
+    /**
+     * 英文环境下的「中文原文 → 英文」对照表（放在 en.json 的 _terms 里）。
+     * 中文包没有这一项，所以中文环境下这里返回 null，整套逻辑零开销。
+     *
+     * 用法限定为**整串精确匹配**：只把「和表里某个键完全相同」的那一段换掉，
+     * 绝不做子串扫描 —— 否则「上移」会被「上」拆成「Top移」这种残句。
+     * 这是为了兜住那些还没逐条接入 i18n 的常量表（属性面板、图标提示、编号格式等），
+     * 不必为每张表都改数据和签名。
+     */
+    private termTable(): Record<string, string> | null {
+        const i18n = this.i18n as Record<string, unknown> | undefined;
+        const table = i18n?._terms;
+        if (!table || typeof table !== "object") return null;
+        return table as Record<string, string>;
+    }
+
+    /** 字体显示名：把「默认」「思源等宽」这类内置名整体翻掉，用户上传的字体名不动 */
+    private fontLabel(name: string): string {
+        const def = this.t("font.default", "默认");
+        const mono = this.t("font.mono", "思源等宽");
+        let out = name;
+        if (out.startsWith("默认")) out = out.replace("默认", def);
+        if (out.includes("思源等宽")) out = out.split("思源等宽").join(mono);
+        return out;
+    }
+
+    /**
+     * 带占位符的翻译：先取译文，再把 {name} 换成实参。
+     * 中英语序不同，凡是「数字 / 名字夹在句子里」的地方都走这里，不在代码里拼串。
+     */
+    private tf(key: string, fallback: string, vars: Record<string, string | number>): string {
+        let out = this.t(key, fallback);
+        for (const [name, value] of Object.entries(vars)) {
+            out = out.split(`{${name}}`).join(String(value));
+        }
+        return out;
+    }
+
+    /**
+     * 单复数：n=1 走单数键，其余走复数键。
+     * 中文没有单复数，两条传同一个模板即可（单数条不写 {n}）。
+     */
+    private plural(n: number, one: [string, string], many: [string, string]): string {
+        const [key, fallback] = n === 1 ? one : many;
+        return this.tf(key, fallback, {n});
+    }
+
+    /** 整串精确翻译；没命中就原样返回 */
+    private trText(text: string): string {
+        const table = this.termTable();
+        if (!table) return text;
+        const trimmed = text.trim();
+        if (!trimmed) return text;
+        const hit = table[trimmed];
+        if (!hit) return text;
+        return text.replace(trimmed, hit);
+    }
+
+    /**
+     * 把整棵树里残留的中文按对照表换掉：文本节点 + title / aria-label / placeholder。
+     * 只动显示层，结构、类名、事件一概不碰。
+     */
+    private localizeDom(): void {
+        const table = this.termTable();
+        const root = this.root;
+        if (!table || !root) return;
+        const map = (text: string): string => {
+            const trimmed = text.trim();
+            if (!trimmed) return text;
+            const hit = table[trimmed];
+            return hit ? text.replace(trimmed, hit) : text;
+        };
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes: Text[] = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+        for (const node of nodes) {
+            const value = node.nodeValue;
+            if (!value || !/[\u4e00-\u9fff]/.test(value)) continue;
+            const next = map(value);
+            if (next !== value) node.nodeValue = next;
+        }
+        for (const attr of ["title", "aria-label", "placeholder"]) {
+            root.querySelectorAll(`[${attr}]`).forEach((el) => {
+                const value = el.getAttribute(attr) || "";
+                if (!/[\u4e00-\u9fff]/.test(value)) return;
+                const next = map(value);
+                if (next !== value) el.setAttribute(attr, next);
+            });
+        }
+    }
+
+    /**
+     * 合并同一次渲染里的重复调用，并在英文环境下挂一个监听。
+     * 取色弹窗、属性小窗、悬浮条都是「打开时才填内容」，只靠 render 末尾扫一次会漏，
+     * 所以用 MutationObserver 兜住后填进来的节点。
+     */
+    private scheduleLocalize(): void {
+        const root = this.root;
+        if (!root || !this.termTable()) return;
+        if (!this.localizeObserver) {
+            const observer = new MutationObserver(() => this.localizeDom());
+            observer.observe(root, {
+                subtree: true, childList: true, characterData: true,
+                attributes: true, attributeFilter: ["title", "aria-label", "placeholder"],
+            });
+            this.localizeObserver = observer;
+        }
+        if (this.localizeQueued) return;
+        this.localizeQueued = true;
+        queueMicrotask(() => {
+            this.localizeQueued = false;
+            this.localizeDom();
+        });
+    }
+
+    private localizeQueued = false;
+    private localizeObserver: MutationObserver | null = null;
+
     private setStatus(message: string, tone: "info" | "error" = "info"): void {
         if (!this.statusMessage || !this.hint) return;
-        this.statusMessage.textContent = message;
+        this.statusMessage.textContent = this.trText(message);
         this.statusMessage.classList.toggle("annot-status__error", tone === "error");
         this.statusMessage.hidden = false;
         this.hint.hidden = true;

@@ -1,5 +1,12 @@
 # 更新日志
 
+英文版：[CHANGELOG_en.md](CHANGELOG_en.md)
+
+## 1.5.0 · 2026-12-06
+
+- 新增：标注编辑器支持英文界面。
+- 修复：画线工具的顶点控制点尺寸与其他几何不一致的问题。
+
 ## 1.4.6 · 2026-11-29
 
 - 修复：[保存后双击图片查看空白的问题](https://github.com/Clymer-git/siyuan-plugin-annotate/issues/5)。

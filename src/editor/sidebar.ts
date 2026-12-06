@@ -32,50 +32,63 @@ function escapeHtml(value: string): string {
     })[ch] || ch);
 }
 
-const sectionHead = (key: string, title: string, plain: string): string => `
+/** 翻译函数：取不到英文时回退中文，保持与编辑器主控一致的行为 */
+type Lang = (key: string, fallback: string) => string;
+
+const sectionHead = (t: Lang, key: string, title: string, plain: string): string => `
     <div class="annot-panel-head">
         <span class="annot-panel-head__title">${title}</span>
         <button type="button" class="annot-section-toggle" data-action="toggle-section"
-            data-section="${key}" title="折叠 / 展开「${plain}」"
-            aria-label="折叠 / 展开">▾</button>
+            data-section="${key}" title="${t("a.collapseToggleOf", "折叠 / 展开「{n}」").replace("{n}", plain)}"
+            aria-label="${t("a.collapseToggle", "折叠 / 展开")}">▾</button>
     </div>`;
 
 export class Sidebar {
     private readonly root: HTMLElement;
     private readonly callbacks: SidebarCallbacks;
     private readonly abort: AbortController;
+    private readonly t: Lang;
     private collapsed = false;
     private dragId: string | null = null;
 
     constructor(
         container: HTMLElement, callbacks: SidebarCallbacks, signal: AbortSignal,
-        options: {mobile?: boolean} = {},
+        options: {mobile?: boolean; t?: Lang} = {},
     ) {
         this.root = container;
         this.callbacks = callbacks;
+        this.t = options.t ?? ((_key, fallback) => fallback);
         this.abort = new AbortController();
         signal.addEventListener("abort", () => this.abort.abort(), {once: true});
 
         this.root.innerHTML = `
             ${options.mobile ? `
-            <div class="annot-mobile-grab" data-role="mobile-grab" title="往下拖动可以收起"
-                aria-label="往下拖动可以收起"><span></span></div>` : ""}
+            <div class="annot-mobile-grab" data-role="mobile-grab"
+                title="${this.t("a.dragDown", "往下拖动可以收起")}"
+                aria-label="${this.t("a.dragDown", "往下拖动可以收起")}"><span></span></div>` : ""}
             <button type="button" class="annot-side-handle" data-action="toggle-sidebar"
-                title="收起 / 展开右侧面板" aria-label="收起 / 展开右侧面板">›</button>
+                title="${this.t("a.toggleSidebar", "收起 / 展开右侧面板")}"
+                aria-label="${this.t("a.toggleSidebar", "收起 / 展开右侧面板")}">›</button>
             <div class="annot-side-panels">
                 <section class="annot-side-section" data-section="objects">
-                    ${sectionHead("objects", '对象 <span class="annot-count" data-role="count">0</span>', "对象")}
+                    ${sectionHead(this.t, "objects",
+                        `${this.t("panel.objects", "对象")} <span class="annot-count" data-role="count">0</span>`,
+                        this.t("panel.objects", "对象"))}
                     <div class="annot-section-body annot-objects-body">
                         <div class="annot-object-list" data-role="list"></div>
                     </div>
                 </section>
                 <section class="annot-side-section" data-section="layers">
-                    ${sectionHead("layers", "层级", "层级")}
+                    ${sectionHead(this.t, "layers", this.t("panel.layers", "层级"), this.t("panel.layers", "层级"))}
                     <div class="annot-section-body annot-layer-controls" data-role="layers">
-                        <button type="button" data-action="layer-top" title="移到最上层">置顶</button>
-                        <button type="button" data-action="layer-up" title="上移一层">上移</button>
-                        <button type="button" data-action="layer-down" title="下移一层">下移</button>
-                        <button type="button" data-action="layer-bottom" title="移到最下层">置底</button>
+                        <button type="button" data-action="layer-top"
+                            title="${this.t("a.layerTop", "移到最上层")}">${this.t("layer.top", "置顶")}</button>
+                        <button type="button" data-action="layer-up"
+                            title="${this.t("a.layerUp", "上移一层")}">${this.t("layer.up", "上移")}</button>
+                        <button type="button" data-action="layer-down"
+                            title="${this.t("a.layerDown", "下移一层")}">${this.t("layer.down", "下移")}</button>
+                        <button type="button" data-action="layer-bottom"
+                            title="${this.t("a.layerBottom", "移到最下层")}">${this.t("layer.bottom", "置底")}</button>
                     </div>
                 </section>
             </div>
@@ -201,7 +214,7 @@ export class Sidebar {
         if (objects.length === 0) {
             const empty = document.createElement("div");
             empty.className = "annot-empty";
-            empty.textContent = "还没有标注对象";
+            empty.textContent = this.t("objects.empty", "还没有标注对象");
             list.append(empty);
         }
         objects.forEach((object, index) => {
@@ -210,7 +223,7 @@ export class Sidebar {
             item.dataset.role = "object-item";
             item.dataset.id = object.id;
             item.draggable = true;
-            item.setAttribute("title", "拖动这一行调整上下覆盖关系");
+            item.setAttribute("title", this.t("a.dragRow", "拖动这一行调整上下覆盖关系"));
             if (picked.has(object.id)) item.classList.add("is-selected");
             if (object.id === hoveredId) item.classList.add("is-hovered");
             const isNumber = object.type === "number";
@@ -226,7 +239,7 @@ export class Sidebar {
             }
             const name = document.createElement("span");
             name.className = "annot-object-item__name";
-            name.textContent = objectLabel(object);
+            name.textContent = objectLabel(object, this.t);
             // 每行末尾直接放复制 / 删除：类型名称前面已经有了，不再重复写一遍
             const actions = document.createElement("span");
             actions.className = "annot-object-item__actions";
@@ -235,16 +248,16 @@ export class Sidebar {
             duplicate.className = "annot-prop-icon-btn annot-object-item__btn";
             duplicate.dataset.action = "duplicate";
             duplicate.dataset.id = object.id;
-            duplicate.title = "复制这个对象（Ctrl+D）";
-            duplicate.setAttribute("aria-label", "复制");
+            duplicate.title = this.t("a.duplicate", "复制这个对象（Ctrl+D）");
+            duplicate.setAttribute("aria-label", this.t("a.duplicateShort", "复制"));
             duplicate.innerHTML = DUPLICATE_ICON;
             const remove = document.createElement("button");
             remove.type = "button";
             remove.className = "annot-prop-icon-btn annot-prop-icon-btn--danger annot-object-item__btn";
             remove.dataset.action = "delete-object";
             remove.dataset.id = object.id;
-            remove.title = "删除这个对象（Delete）";
-            remove.setAttribute("aria-label", "删除");
+            remove.title = this.t("a.delete", "删除这个对象（Delete）");
+            remove.setAttribute("aria-label", this.t("a.deleteShort", "删除"));
             remove.innerHTML = DELETE_ICON;
             actions.append(duplicate, remove);
             item.append(badge, name, actions);

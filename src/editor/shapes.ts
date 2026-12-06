@@ -1314,9 +1314,11 @@ export function renderHandles(
             }
         }
     } else if (object.type === "line") {
+        // 折线顶点同样用 dotSizes：跟四角 / 箭头端点 / 文本框统一一档，
+        // 之前这里传的是 sizes（大一圈），线上那几个圆点比别的几何明显粗。
         const l = object.geometry as LineGeometry;
         l.points.forEach((p, i) => {
-            handlesGroup.append(makeHandle(`point:${i}`, p, zoom, "circle", sizes));
+            handlesGroup.append(makeHandle(`point:${i}`, p, zoom, "circle", dotSizes));
         });
     } else {
         const positions = resizeHandlePositions(bounds);
@@ -1456,22 +1458,36 @@ export function defaultStyle(type: AnnotType, current: CurrentStyle) {
     return style;
 }
 
-export function objectLabel(object: AnnotObject): string {
+export function objectLabel(
+    object: AnnotObject,
+    t?: (key: string, fallback: string) => string,
+): string {
+    // 不传 t 时保持原来的中文输出；对象列表会传进来，英文环境才走翻译
+    const tr = t ?? ((_key: string, fallback: string) => fallback);
     if (object.type === "text") {
         const text = (object.geometry as TextGeometry).text;
-        return text ? `文本：${text.slice(0, 8)}` : "文本";
+        return text
+            ? tr("obj.textPrefix", "文本：{n}").replace("{n}", text.slice(0, 8))
+            : tr("obj.text", "文本");
     }
     if (object.type === "number") {
         const n = object.geometry as NumberGeometry;
-        return `序号 ${formatNumber(n.number, n.format ?? "arabic")}`;
+        return tr("obj.numberPrefix", "序号 {n}")
+            .replace("{n}", formatNumber(n.number, n.format ?? "arabic"));
     }
     if (object.type === "magnifier") {
         const zoom = (object.geometry as MagnifierGeometry).zoom ?? 2;
-        return `放大镜 ${zoom}x`;
+        return tr("obj.magnifier", "放大镜 {n}x").replace("{n}", String(zoom));
     }
     if (object.type === "spotlight") {
-        const shape = (object.geometry as SpotlightGeometry).shape === "ellipse" ? "椭圆" : "矩形";
-        return `聚光灯（${shape}）`;
+        const isEllipse = (object.geometry as SpotlightGeometry).shape === "ellipse";
+        return isEllipse
+            ? tr("obj.spotlightEllipse", "聚光灯（椭圆）")
+            : tr("obj.spotlightRect", "聚光灯（矩形）");
     }
-    return TYPE_LABELS[object.type];
+    if (object.type === "highlightRect") {
+        return tr("type.highlightRect", "矩形高亮");
+    }
+    // 其余类型的名字与工具名同源，直接复用 tool.* 的译名
+    return tr(`tool.${object.type}`, TYPE_LABELS[object.type]);
 }
