@@ -142,33 +142,10 @@ console.log("780ms 后：", JSON.stringify(later));
 console.log("\n=== 真实事件序列 ===");
 console.log(events.join("\n"));
 
-// 文档内预览：验证真实浏览器里 :has() 定位与覆盖层尺寸严格贴合图片
-await sleep(300);
-const preview = await evaluate(`(() => {
-    const overlay = document.querySelector('.annot-doc-overlay');
-    const image = document.querySelector('.protyle-wysiwyg img[data-src="assets/demo.png"]');
-    if (!overlay || !image) return null;
-    const a = overlay.getBoundingClientRect();
-    const b = image.getBoundingClientRect();
-    return {
-        objects: overlay.querySelectorAll('[data-object-id]').length,
-        hostPosition: getComputedStyle(image.parentElement).position,
-        dw: Math.abs(a.width - b.width), dh: Math.abs(a.height - b.height),
-        dx: Math.abs(a.left - b.left), dy: Math.abs(a.top - b.top),
-        pointerEvents: getComputedStyle(overlay).pointerEvents,
-        imageSrcUnchanged: image.getAttribute('data-src') === 'assets/demo.png',
-    };
-})()`);
-console.log("\n=== 文档内标注预览 ===");
-console.log(JSON.stringify(preview));
-const previewOk = preview && preview.objects === 1 && preview.hostPosition === "relative" &&
-    preview.dw < 1 && preview.dh < 1 && preview.dx < 1 && preview.dy < 1 &&
-    preview.pointerEvents === "none" && preview.imageSrcUnchanged;
-
-const ok = immediate.has && later.has && later.active === "TEXTAREA" && previewOk;
+const ok = immediate.has && later.has && later.active === "TEXTAREA";
 console.log("\n结论：", ok
-    ? "PASS 文字输入框稳定 + 文档预览对齐且只读"
-    : "FAIL 文字输入框或文档预览异常（见上）");
+    ? "PASS 文字输入框稳定"
+    : "FAIL 文字输入框异常（见上）");
 ws.close();
 server.close();
 process.exit(ok ? 0 : 1);

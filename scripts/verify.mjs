@@ -56,7 +56,7 @@ check("frontends 同时声明桌面端与移动端",
     manifest.frontends.includes("desktop") &&
     manifest.frontends.includes("mobile"),
     JSON.stringify(manifest.frontends));
-check("声明了 minAppVersion", typeof manifest.minAppVersion === "string", String(manifest.minAppVersion));
+check("minAppVersion 为 3.8.5（引用查询接口修复版本）", manifest.minAppVersion === "3.8.5", String(manifest.minAppVersion));
 
 // 集市展示：本地已安装包靠包内文件渲染「介绍」与「预览图」
 // （kernel/bazaar/installed.go:96-101 读 preview.png 与 plugin.json 的 readme 文件）
@@ -149,10 +149,33 @@ check("index.css 含圆头滑轨（线宽随数值变粗）与色块样式",
     css.includes(".annot-range-track") && css.includes(".annot-range-track--fill") &&
     css.includes("border-radius: 999px") && css.includes(".annot-swatch"));
 
-// v0.9.13：参考 imgReEditor，改成「覆盖同名 PNG + tEXt 内嵌工程数据」
-check("保存时把成品与工程数据写进同一张 PNG（tEXt 块）",
-    js.includes("siyuan-plugin-annotate") && js.includes("tEXt") &&
-    js.includes("writePackage") && js.includes("readPackage"));
+// 标准模式沿用 PNG/tEXt；轻量模式使用 WebP + zTXt 压缩工程数据。
+check("双模式保存支持 PNG/tEXt 与 WebP/zTXt，且能读取 v1/v2 工程",
+    js.includes("siyuan-plugin-annotate") && js.includes("tEXt") && js.includes("zTXt") &&
+    js.includes("writePackage") && js.includes("readPackage") &&
+    js.includes("PACKAGE_VERSION_V1 = 1") && js.includes("PACKAGE_VERSION = 2"));
+check("保存模式默认标准 PNG，提供轻量 WebP 并持久化用户选择",
+    js.includes('this.saveMode = "quality"') && js.includes('this.saveMode === "space"') &&
+    js.includes("siyuan-plugin-annotate:save-mode") && js.includes('data-role="save-mode-select"') &&
+    js.includes("prepareSpaceBase") && js.includes("encodeCanvasWebp"));
+const encodedWebpWorker = /const encodedJs\$1 = "([^"]+)"/.exec(js)?.[1] || "";
+const webpWorkerJs = encodedWebpWorker ? Buffer.from(encodedWebpWorker, "base64").toString("utf8") : "";
+check("WebP 在独立 Worker 中编码，主线程回退共用 q90 / method 1 参数",
+    js.includes("function webpEncodeOptions(lossless)") && js.includes("quality: 90") &&
+    js.includes("method: 1") && js.includes("const worker = new WorkerWrapper$1()") &&
+    webpWorkerJs.includes("webpEncodeOptions(lossless)") && webpWorkerJs.includes("method: 1") &&
+    webpWorkerJs.includes("quality: 90"));
+check("WebP Worker 失败后重新读取 Canvas 并回退 libwebp，取消时不回退",
+    js.includes("WebP Worker 编码失败，回退到主线程 libwebp") &&
+    js.includes("return encodeCanvasOnMainThread(canvas, lossless, signal)") &&
+    js.includes("const pixels = context.getImageData(0, 0, canvas.width, canvas.height)") &&
+    /catch \(error\) \{\s*throwIfAborted(?:\$1)?\(signal\);\s*console\.warn\("WebP Worker/.test(js));
+check("WebP 编码请求有超时与取消终止保护",
+    /WEBP_WORKER_TIMEOUT = (?:120000|12e4)/.test(js) && js.includes("worker.postMessage") &&
+    js.includes("resetWebPWorker(abortError())") && js.includes("resetWebPWorker(new Error"));
+check("插件卸载释放 WebP Worker 与主线程编码器",
+    js.includes("function disposeWebPEncoder()") && js.includes("encoderPromise = null") &&
+    /onunload\(\)[\s\S]{0,700}disposeWebPEncoder\(\)/.test(js));
 check("保存覆盖笔记正在引用的资源路径，不再生成 SVG 与附档",
     js.includes("writePackagedImage") && js.includes("putFile") &&
     js.includes("refreshImageSrc") && !js.includes("buildAnnotatedSvg") &&
@@ -160,26 +183,56 @@ check("保存覆盖笔记正在引用的资源路径，不再生成 SVG 与附�
 check("PNG 里留着完整原始底图，裁剪后仍能扩回外围",
     js.includes("resolveBaseSource") && js.includes("PACKAGE_VERSION") &&
     js.includes("image/png"));
-check("旧版 -annot.svg 仍可只读打开（升级兼容）", js.includes("parseAnnotatedSvg"));
+check("旧 JSON 附档、索引和 SVG 探索模式代码已移除",
+    !js.includes("parseAnnotatedSvg") && !js.includes("DocumentPreview") &&
+    !js.includes("loadScene") && !js.includes("annot-doc-overlay") &&
+    !js.includes("siyuan-annotate-svg") && !js.includes(".annot.json"));
 
-// v0.10.11：按用户要求回到 v0.10.5 的保存方式 —— 覆盖同一个资源 + 给 img.src 加缓存串。
-// 代价是双击看图可能定位不到初始索引（已知，写在 refreshImageSrc 的注释里）。
-check("保存时覆盖笔记正在引用的同一个资源（不产生新文件、不改笔记内容）",
-    js.includes("data/${assetPath}") && !js.includes("-annot-${hash}.png") &&
-    !js.includes("cleanupOldProducts") && !js.includes("contentHash"));
-check("保存后靠 fetch(cache:reload) 刷新，src 保持原始路径；同值时先摘掉再挂回强制重载",
-    /fetch\(url, \{ ?cache: "reload" ?\}\)/.test(js) &&
+// 同格式直接覆盖；跨格式另存。引用不再决定是否覆盖，也不再触发全库扫描。
+check("同格式直接覆盖且彻底移除保存前全库引用查询",
+    js.includes("data/${assetPath}") && !js.includes("hasSharedImageAsset") &&
+    !js.includes("/api/asset/findAssetReferences") && !js.includes("hasSharedImageInBlock") &&
+    !js.includes("-annot-${hash}.png") && !js.includes("cleanupOldProducts") && !js.includes("contentHash"));
+check("新资源以目标不得存在的安全重命名落位，HTTP 409 与 JSON code 409 都会换名重试",
+    js.includes("/api/file/renameFile") && js.includes("AssetPathConflictError") &&
+    js.includes("attempt < 3") && js.includes("response.status === 409") &&
+    js.includes("response.clone().json()"));
+check("保存后靠 cache:reload 刷新，src 保持原始路径；同值时先摘掉再挂回强制重载",
+    /fetchWithTimeout\(url, \{ ?cache: "reload" ?\}/.test(js) &&
     js.includes('image.setAttribute("src", clean)') &&
     js.includes('image.removeAttribute("src")') &&
     !js.includes("?v=${Date.now()}") &&
     !js.includes('setAttribute("srcset"'));
-check("非 PNG 且独占一段时首次换成固定 -annot.png，之后一直覆盖它",
-    js.includes("}-annot.png`") && js.includes("replaceBlockImage"));
-check("图文混排不改笔记内容，直接覆盖原路径",
-    js.includes("pureImage ? `${dir}${stem}-annot.png` : current"));
+check("扩展名与成品格式一致，按模式派生固定 -annot.png / -annot.webp",
+    js.includes('space ? "webp" : "png"') && js.includes("}-annot.${extension}`") &&
+    js.includes("replaceBlockImage"));
+check("图文混排换成 PNG 新资源，只替换当前 img，不改同段文字和其它图片",
+    js.includes("replaceInlineImage") && js.includes('copy.querySelectorAll') &&
+    js.includes('img.removeAttribute("srcset")') && js.includes('dataType, data'));
+check("文件写入检查业务返回码，并在正式写入后读回逐字节校验",
+    js.includes("requireSuccess") && js.includes("verifyFileBytes") &&
+    js.includes("commitImageFile") && js.includes("allocateImageAssetPath"));
+check("保存有防重入锁，损坏工程不会被静默覆盖",
+    js.includes("this.finished || this.saving") && js.includes("packageReadFailed") &&
+    js.includes("hasPackage"));
+check("换链后按开关清理无引用旧图，设置持久化且关闭时不执行",
+    js.includes("/api/asset/removeUnusedAsset") && js.includes("scheduleUnusedAssetCleanup") &&
+    js.includes("pending-unused-assets") && js.includes("auto-cleanup-old-assets") &&
+    js.includes('data-action="auto-cleanup"') && js.includes("isAutoCleanupEnabled") &&
+    js.includes("this.autoCleanup && previousAssetPath"));
 
-check("保存提示是「N 个标注已保存。编辑信息单独记录，支持再次编辑。」（全删光时说「标注已清空」）",
-    js.includes("编辑信息单独记录，支持再次编辑") && js.includes("标注已清空") &&
+check("标题栏统一控件外框，模式高亮且清理开关有选中态",
+    css.includes(".annot-titlebar .annot-theme-select") &&
+    css.includes(".annot-titlebar .annot-save-mode-select") &&
+    css.includes(".annot-auto-cleanup.is-active") &&
+    css.includes(".annot-mobile-top__save-mode-toggle") && css.includes(".annot-save-pop") &&
+    /\.annot-select-shell::after \{[^}]*right: 10px/.test(css) &&
+    /\.annot-titlebar \.annot-theme-select \{[^}]*appearance: none/.test(css) &&
+    css.includes(".annot-root .annot-theme-select::picker(select)") &&
+    /option \{[^}]*border-radius: var\(--b3-border-radius, 6px\)/.test(css));
+
+check("保存提示说明编辑信息已存入图片（全删光时说「标注已清空」）",
+    js.includes("编辑信息已存入图片，支持再次编辑") && js.includes("标注已清空") &&
     !js.includes("上一版成品图已清理"));
 
 // ---- 画线工具：静态存在性 + 几何纯函数行为 ----
@@ -704,16 +757,14 @@ check("色轮组件带 HEX / RGB 切换与中文读数，色环用 closest-side 
     js.includes("annot-cw__seg") && js.includes("annot-cw__cell") &&
     js.includes("色相（H）") && js.includes("浓度（S）") && js.includes("明度（V）") &&
     css.includes("conic-gradient") && css.includes("closest-side"));
-check("颜色预设支持保存 / 应用 / 删除 / 拖动排序，并落在独立存储键",
+check("颜色预设支持保存 / 应用 / 删除，并落在独立存储键",
     js.includes("siyuan-plugin-annotate:colors") && js.includes("addSavedColor") &&
-    js.includes("removeSavedColor") && js.includes("colorPresetIndexAt") &&
-    js.includes("splice(from"));
+    js.includes("removeSavedColor"));
 check("颜色预设最多 12 个，重复颜色不会重复入列",
     js.includes("MAX_SAVED_COLORS = 12"));
-check("颜色圆球与弹窗样式齐全（十字 / 选中圈 / 拖动态 / 删除按钮）",
+check("颜色圆球与弹窗样式齐全（十字 / 选中圈 / 删除按钮）",
     css.includes(".annot-custom-color__cross") && css.includes(".annot-color-pop__presets") &&
-    css.includes(".annot-color-preset.is-dragging") && css.includes(".annot-color-preset__remove") &&
-    css.includes(".annot-color-pop__well"));
+    css.includes(".annot-color-preset__remove") && css.includes(".annot-color-pop__well"));
 
 // ---- v0.15.0：悬浮条基座（选择 / 平移）+ 序号专属参数 ----
 check("悬浮条最左侧常驻「选择」「平移」两个按钮（同一份 CONTEXT_TOOLS）",
@@ -781,6 +832,20 @@ check("顶栏顺序：取消在左、保存在右，全屏按钮排最右",
     /data-action="close"[\s\S]{0,320}?data-action="save"[\s\S]{0,320}?data-action="fullscreen"/.test(js) &&
     !/data-action="save"[\s\S]{0,200}?data-action="close"/.test(js));
 const zhI18n = JSON.parse((await read("i18n/zh-CN.json")).toString("utf8"));
+const enI18n = JSON.parse((await read("i18n/en.json")).toString("utf8"));
+const saveI18nKeys = [
+    "status.saving", "status.saveBlocked", "status.closeWhileSaving", "status.packageReadFailed", "status.packageReadError",
+    "err.requestTimeout", "err.writeVerify", "err.canvasTooLarge", "err.readBlockAttrs",
+    "err.writeFileBare", "err.deleteFileBare", "err.sourceMissing", "err.baseNotLoaded",
+    "err.editorNotReady", "err.assetPathMissing", "err.blockIdMissing", "err.inlineBlockMissing",
+    "err.inlineImageChanged", "err.allocateAssetPath", "err.restoreFailed", "err.assetPathConflict",
+    "err.renameFileBare", "saveModeQuality", "saveModeSpace", "saveModeIrreversible",
+    "autoCleanup", "tip.saveMode", "tip.autoCleanup",
+];
+check("保存成功、阻止与失败分支都有完整英文语言包",
+    saveI18nKeys.every((key) => typeof enI18n[key] === "string" && typeof zhI18n[key] === "string" &&
+        !/[\u4e00-\u9fff]/.test(enI18n[key])),
+    saveI18nKeys.filter((key) => !enI18n[key] || /[\u4e00-\u9fff]/.test(enI18n[key])).join(","));
 check("按钮文案：关闭→取消、保存并关闭→保存（i18n 与代码兜底一起改）",
     zhI18n.close === "取消" && zhI18n.save === "保存" &&
     js.includes('this.t("save", "保存")') && js.includes('this.t("close", "取消")') &&
@@ -853,7 +918,7 @@ check("全屏时让思源窗口进系统全屏（原生最小化/最大化/关�
 check("还原 / 关窗时一定退出系统全屏，不留思源卡在全屏",
     js.includes("leaveNativeFullscreen") &&
     js.includes("document.exitFullscreen()") &&
-    /finish\(\)[\s\S]{0,320}?this\.leaveNativeFullscreen\(\)/.test(js));
+    /finish\(\)[\s\S]{0,520}?this\.leaveNativeFullscreen\(\)/.test(js));
 check("用户按 Esc 撤掉系统全屏时界面跟着还原（监听 fullscreenchange）",
     js.includes('document.addEventListener("fullscreenchange", this.handleFullscreenChange)') &&
     js.includes('document.removeEventListener("fullscreenchange", this.handleFullscreenChange)') &&
@@ -883,7 +948,6 @@ check("序号下拉的样式齐全（文字列宽度 + 样子小标）",
 // ---- v0.18.0：聚光灯 / 放大镜 ----
 const srcTypes = await readFile(path.join(root, "src/types.ts"), "utf8");
 const srcMagnifierFile = await readFile(path.join(root, "src/editor/magnifier.ts"), "utf8");
-const srcPreviewFile = await readFile(path.join(root, "src/editor/preview.ts"), "utf8");
 check("两种新类型进了数据模型与中文名",
     /\| "spotlight"\s*\| "magnifier"/.test(srcTypes) &&
     srcTypes.includes('spotlight: "聚光灯"') && srcTypes.includes('magnifier: "放大镜"') &&
@@ -973,9 +1037,6 @@ check("两个效果对象都排除在线型虚线之外（不会被设成虚线�
 check("手机端：放大镜给颜色/线宽，聚光灯给暗度滑块",
     /case "magnifier":\s*return \["colors", "widths"\]/.test(js) &&
     /case "spotlight":\s*return \["spotlightOpacity"\]/.test(js));
-check("正文预览也接了放大镜采样（笔记里看到的和编辑器一致）",
-    /magnifier = new MagnifierRenderer\(\)/.test(srcPreviewFile) &&
-    srcPreviewFile.includes("this.magnifier.getDataUrl"));
 
 // ---- v0.19.0：顶栏属性悬浮条 / 三段式自定义预设 / 填充色 / 虚线间距 ----
 check("顶栏是五组平铺的属性档位（颜色 / 粗细 / 线型 / 填充 / 字号），没有合并成一个图标",
@@ -1103,6 +1164,18 @@ const srcColorFile = await readFile(path.join(root, "src/editor/color.ts"), "utf
 const srcPersistence = await readFile(path.join(root, "src/editor/persistence.ts"), "utf8");
 const srcQuickEntry = await readFile(path.join(root, "src/quickEntry.ts"), "utf8");
 const srcIndexFile = await readFile(path.join(root, "src/index.ts"), "utf8");
+const srcAssetCleanup = await readFile(path.join(root, "src/assetCleanup.ts"), "utf8");
+check("旧图后台清理有界重试、失败保留持久队列并在插件启动时恢复",
+    srcAssetCleanup.includes("RETRY_DELAYS = [0, 1000, 3000]") &&
+    srcAssetCleanup.includes("QUEUE_KEY") && srcAssetCleanup.includes("writeQueue") &&
+    srcAssetCleanup.includes("keepPending = true") &&
+    srcAssetCleanup.includes("if (!keepPending) removeFromQueue(assetPath)") &&
+    srcAssetCleanup.includes("scheduleUnusedAssetCleanup") &&
+    /function writeQueue\(paths: string\[\]\)[\s\S]{0,250}void flushStorage\(\)/.test(srcAssetCleanup) &&
+    srcIndexFile.includes("resumeUnusedAssetCleanups()"));
+check("清理接口不再依赖英文消息判断引用状态",
+    !js.includes('message.includes("asset is not unused")') &&
+    !js.includes("localized refusal"));
 const srcSmartWorker = await readFile(path.join(root, "src/editor/smartWorker.ts"), "utf8");
 check("移动端两颗独立圆钮：左选择、右对齐，圆形、48px，无平移",
     js.includes("annot-mobile-fabs") && js.includes('"mobile-select"') &&
@@ -1223,8 +1296,9 @@ check("1.4.0-alpha.70：端点控制点统一到文本档（0.52），界线控�
     srcShapes2.includes("const gap = 0;") &&
     !srcShapes2.includes("0.67"));
 
-check("1.4.0-alpha.69：图片快捷入口插入后整组重算圆角类（对齐思源 syncIcons）",
-    /protyle-icon--first", "protyle-icon--last", "protyle-icon--only"/.test(srcQuickEntry || ""));
+check("图片快捷入口不改写原生 --only / --last，避免阻断复制与 OCR 的后续插入",
+    !srcQuickEntry.includes("classList.remove") && !srcQuickEntry.includes("classList.replace") &&
+    css.includes(".annot-quick-entry ~ .protyle-icon--only"));
 
 check("1.4.1：载入底图后历史起点换成真实画布，0×0 占位帧不再回滚（首次撤销丢底图）",
     /this\.scene\.canvas = canvas[\s\S]{0,400}?this\.history\.reset\(this\.snapshot\(\)\)/.test(srcEditor2) &&
@@ -1682,7 +1756,8 @@ check("v1.2.0-alpha.14：切成定位气泡时自动补默认尖头，切回圆�
     /bubble !== "pointer" && wasPointer[\s\S]{0,80}?n\.tip = null;/.test(srcEditor2) &&
     srcEditor2.includes("n.leader = false;"));
 
-check("v1.2.0-alpha.14：缺尖头数据时安全降级，不会算出 NaN",
+check("v1.2.0-alpha.14：PNG 内嵌场景缺尖头数据时安全迁移，不会算出 NaN",
+    srcEditor2.includes("normalizeScene(pack.scene)") &&
     srcShapes2.includes("Number.isFinite(n.tip.x) && Number.isFinite(n.tip.y)") &&
     srcPersistence.includes("defaultPointerTip(n)") &&
     srcPersistence.includes("normalizeNumberBubble"));
@@ -1711,10 +1786,11 @@ check("v1.3.0-alpha.2：图片快捷入口插在原生按钮组最左侧，双�
     // 插进原生的 .protyle-icons（PC 悬停、移动端轻点都由思源显示这一组）
     srcQuickEntry.includes('".protyle-icons"') &&
     srcQuickEntry.includes("insertBefore(button, icons.firstElementChild)") &&
-    // 圆角接力：我们 --first，原来唯一的那个 --only 改成 --last
+    // 只插入自己的 --first；原生 --only / --last 由思源后续统一计算
     srcQuickEntry.includes("protyle-icon--first") &&
-    srcQuickEntry.includes("protyle-icon--last") &&
-    srcQuickEntry.includes("protyle-icon--only") &&
+    !srcQuickEntry.includes("classList.remove") &&
+    !srcQuickEntry.includes("classList.replace") &&
+    css.includes(".annot-quick-entry ~ .protyle-icon--only") &&
     // 图标只用 currentColor，颜色不写死（1024 视图的两段实心路径）
     !/fill="#[0-9a-fA-F]/.test(srcQuickEntry) &&
     !/stroke="#[0-9a-fA-F]/.test(srcQuickEntry) &&

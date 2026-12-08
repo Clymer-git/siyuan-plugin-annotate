@@ -1,8 +1,8 @@
 {
   "name": "siyuan-plugin-annotate",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
-  "description": "思源笔记图片标注插件 —— PNG 内嵌工程数据、可反复二次编辑",
+  "description": "思源笔记图片标注插件 —— 标准 PNG / 轻量 WebP 双模式，同格式覆盖，跨格式换链，可自动清理旧图",
   "type": "module",
   "author": "Clymer-git",
   "license": "AGPL-3.0-only",
@@ -12,7 +12,7 @@
     "url": "git+https://github.com/Clymer-git/siyuan-plugin-annotate.git"
   },
   "homepage": "https://github.com/Clymer-git/siyuan-plugin-annotate",
-  "minAppVersion": "3.0.12",
+  "minAppVersion": "3.8.5",
   "backends": [
     "all"
   ],
@@ -41,6 +41,7 @@
     "annotate",
     "image",
     "png",
+    "webp",
     "annotation",
     "crop"
   ],
@@ -53,7 +54,12 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/pako": "^2.0.3",
     "typescript": "^5.6.3",
     "vite": "^5.4.11"
+  },
+  "dependencies": {
+    "@jsquash/webp": "^1.5.0",
+    "pako": "^2.1.0"
   }
 }

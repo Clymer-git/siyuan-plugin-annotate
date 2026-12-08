@@ -2,16 +2,20 @@
 
 Chinese version: [README.md](README.md)
 
-Annotate and crop images right inside SiYuan. **Saving keeps the same image file** — same name, same path, same line in your note. Open it again later and every stroke is still editable.
+Annotate and crop images right inside SiYuan. **Choose Standard (PNG) or Lightweight (WebP)**, producing images with editable annotation data embedded. Open an image again later and its text, shapes, coordinates and crop settings are still editable.
 
 ![Interface preview](preview.png)
 
 ## What's new
 
-**1.5.0** · 2026-12-06
+**1.6.0** · 2026-12-09
 
-- New: the annotation editor supports an English interface.
-- Fixed: line-tool vertex handles were larger than the handles on other shapes.
+- New: image saving adds Standard PNG and Lightweight WebP modes with embedded projects and re-editing; matching formats are overwritten, format changes are saved as new files and relinked.
+- New: image saving adds a persistent automatic old-image cleanup option that removes unreferenced files after relinking, with retry on failure and recovery after restart.
+- Fixed: failed writes, repeated clicks or filename conflicts during image saving could damage the original image.
+- Fixed: saving an image in mixed content could remove text in the same block, captions, block attributes or other images.
+- Fixed: damaged editable image data could be overwritten with a blank project.
+- Fixed: adding a second finger or lifting a finger during two-finger drawing could lose the draft or cause position or size jumps.
 
 📖 [Full changelog (CHANGELOG_en.md)](https://github.com/Clymer-git/siyuan-plugin-annotate/blob/main/CHANGELOG_en.md)
 
@@ -19,9 +23,9 @@ Annotate and crop images right inside SiYuan. **Saving keeps the same image file
 
 **It stays in the note.** Draw on the image in place, hit Save, and the image in the document is the finished artwork. No screenshots, no export folder, no dragging files around.
 
-**Nothing is baked in.** Annotations stay vector objects, not pixels: retype the text, change the font, bend a line, recolor, switch the numbering style and let the numbers renumber themselves. Delete everything and the original photo is untouched.
+**Everything stays editable.** Annotations remain vector objects: retype text, change fonts, bend lines, recolor shapes, switch numbering styles and let markers renumber themselves. Every save renders from the base image stored in the project instead of repeatedly overlaying the previous finished image or recompressing it.
 
-**No clutter.** The plugin writes back to the same PNG, so a hundred edits still leave one file. Image width, caption and the text around it are unaffected.
+**No clutter.** Matching formats are overwritten without scanning the notebook. A separate file is created only when changing between PNG and WebP. With automatic cleanup enabled, an old image confirmed to be unreferenced is cleaned up in the background; image width, captions and surrounding text are preserved.
 
 ## Annotation tools
 
@@ -29,13 +33,13 @@ Annotate and crop images right inside SiYuan. **Saving keeps the same image file
 
 Worth a closer look:
 
-- **Arrow** has two independent layers — type (single head, double head, tapered, end bars) and head (basic, swallowtail, open, diamond, circle). Combinations that do not apply are grayed out instead of silently ignored. Curved arrows keep their shape, and width, dash pattern and color stay editable;
-- **Number marker** comes in four looks — solid dot, hollow dot, pointer bubble, plain number — and the pointer bubble can drag a leader line to its target. Five numbering formats (Arabic, Roman, lowercase, uppercase, Chinese); delete one in the middle and the rest renumber;
+- **Arrow** has two layers — type (single head, double head, tapered, end bars) and endpoint style (basic, swallowtail, open, diamond, circle). The tapered type widens from a thin tail to a thick head. Combinations that do not apply are grayed out instead of silently ignored. Curved arrows keep their shape, and width, dash pattern and color stay editable;
+- **Number marker** comes in four looks — solid dot, hollow dot, Pin bubble, plain number — and the Pin bubble can drag a leader line to its target. Five numbering formats (Arabic, Roman, lowercase, uppercase, Chinese); delete one in the middle and the rest renumber;
 - **Spotlight** dims everything outside the frame, with adjustable depth. The mask can be black dimming or a white frosted highlight, which matters on dark images;
 - **Magnifier** separates the lens from the anchor: drag the anchor to change what is being inspected, and the lens updates live;
 - **Highlight** draws either a marker stroke or a translucent box you can select, move and resize;
 - **Mosaic / Blur** resamples the pixels underneath instead of pasting a color block. With **Auto-detect** on, the image is split into dashed regions — click one and only that region gets covered;
-- **Text** can use any system font or a font file you upload; on save the glyphs are drawn into the PNG, so the image looks the same everywhere and needs no font installed to view. Text shows its final color while you type, wraps at the right edge, and the caret flips between black and white to stay visible on any fill.
+- **Text** can use any system font or a font file you upload; on save the glyphs are drawn into the finished image, so it looks the same everywhere and needs no font installed to view. Text shows its final color while you type, wraps at the right edge, and the caret flips between black and white to stay visible on any fill.
 
 **Smart selection**: with a tool active, clicking an existing object of that kind selects it for adjustment instead of stacking a second one; start outside it to draw a new one.
 
@@ -54,23 +58,41 @@ For product shots and diagrams that need real measurements. Draw a segment and t
 
 ## Desktop and mobile
 
-**Desktop**: pick tools from the left rail; five property groups across the top (color / width / dash / fill / font size) apply instantly without opening a panel; a parameter bar floats on the canvas; the object list on the right handles Layers, duplicate and delete.
+**Desktop**: pick tools from the left rail; five property groups across the top (Color / Width / Style / Fill / Size) apply instantly without opening a panel; a parameter bar floats on the canvas; the object list on the right lets you reorder layers, duplicate and delete.
 
-**Adjust without switching tools**: the selected shape has a **move grip** in the middle — drag it to reposition. Drag a **corner** to scale proportionally (shapes never get squashed), drag an **edge midpoint** to change the aspect ratio. Text has a small **pencil** at its top-right corner that jumps straight back into editing.
+**Adjust without switching tools**: drag the selected shape itself to reposition it. Drag a **corner** to scale proportionally, or an **edge midpoint** to change the aspect ratio. Text also has a small **pencil** that jumps straight back into editing.
 
 **Mobile**: opens full screen with two round buttons and two floating bars at the bottom; text and number settings gather in the bar at the top of the screen so you can see the canvas while adjusting. Pinch to zoom, two fingers to pan. A few details that make it feel right:
 
-- **Hold one finger and slide another** acts as Shift: lines snap to horizontal / vertical / 45°, rectangles and ellipses lock to squares and circles;
+- **Two-finger constraint drawing acts as Shift**: the second finger can join even after the first has started moving. Lines snap to horizontal / vertical / 45°, rectangles and ellipses lock to squares and circles, and lifting either finger first does not discard the shape;
 - **One finger draws, two fingers zoom** — the gestures never fight each other;
 - **The bars get out of the way when you type**: the keyboard pushes the property bar, the tool bar and the round buttons aside, the canvas shrinks to the top of the keyboard, and everything comes back when you dismiss it.
 
 ## Saving and re-editing
 
-Save overwrites the image in your note. Filename, path, image width, caption and surrounding text all stay as they were. Double-click to view it large, open it on mobile, export to PDF — you see the finished artwork.
+Choose a save mode near the top-right of the editor; on mobile, the selector is next to **Save**:
 
-Need to change something? Right-click, choose the same menu entry, and the arrows, text and crop box from last time are all still there. A cropped image can be widened again to bring back what was outside the frame.
+| Mode | Result | Best for |
+| --- | --- | --- |
+| **Standard (PNG, default)** | Produces PNG and preserves the original base-image bytes | Keeping the original base image and continuing lossless editing |
+| **Lightweight (WebP)** | Produces WebP with compressed embedded project data, usually taking much less space | Photo-heavy notebooks and smaller storage usage |
 
-Images are processed locally and never uploaded to any server. The annotation data travels inside that PNG in your note; the plugin does not keep a separate copy.
+Lightweight mode converts the base image only when the project is first packaged: lossy high-quality WebP for photographs, lossless WebP for transparent images, or for screenshots with few colors, and unchanged source bytes for the embedded GIF base while the finished image remains a static WebP. Later saves reuse that embedded base instead of compressing the previous finished image again.
+
+**This initial base-image conversion is irreversible.** Switching back to Standard mode restores PNG output, but it does not restore the original JPG or PNG bytes after the base has become WebP.
+
+To keep editing, right-click and choose the same menu entry. Arrows, text and crop settings are restored, and a crop can be widened again to recover content outside the frame. PNG projects saved by older versions also open normally and are written in the currently selected mode on the next save.
+
+### Paths and old-image cleanup
+
+- **Matching formats are overwritten**: Standard mode overwrites PNG, and Lightweight mode overwrites WebP. The document link does not change and no unused old image is created. Every reference to that file displays the modified image.
+- **Format changes are saved and relinked**: Other formats create `-annot.png` or `-annot.webp`, update only the image being edited, and never trigger a full notebook reference scan.
+- **Clean up old images automatically**: This option is enabled by default. After relinking, an old image confirmed to be unreferenced is cleaned up in the background. Referenced images and failed cleanups are preserved. When disabled, no automatic cleanup runs and existing pending work is retained until re-enabled.
+- Image width, captions, inline attributes, surrounding text and other images in the block are preserved. Writes are verified byte for byte, with rollback along the existing save path on failure.
+
+**Example**: images A and B both reference `photo.png`. Editing B in Standard mode overwrites the PNG, so A and B both show the new image. Editing B in Lightweight mode creates `photo-annot.webp`; only B moves to WebP, while A keeps using the original PNG. The old PNG is cleaned up in the background only when it has no remaining references and automatic cleanup is enabled.
+
+The finished image and editable project data live together in one PNG or WebP file. Processing stays on your device with no upload to any server. Double-click viewing, mobile viewing and PDF export all show the finished artwork.
 
 ## Two ways to open
 
@@ -89,7 +111,8 @@ Images are processed locally and never uploaded to any server. The annotation da
 Once the editor is open:
 
 1. Pick a tool and draw on the canvas;
-2. Click **Save** at the top-right corner.
+2. Choose **Standard (PNG)** or **Lightweight (WebP)**, and decide whether to turn on **Clean up old images automatically**;
+3. Click **Save** at the top-right corner.
 
 | Key | Action |
 | --- | --- |
@@ -103,7 +126,7 @@ Once the editor is open:
 
 ## Requirements
 
-SiYuan **3.0.12** or later. Desktop (Windows / macOS / Linux) and mobile (Android / iOS, including mobile browsers) are supported; the interface follows SiYuan's light / dark theme.
+SiYuan **3.8.5** or later. Desktop (Windows / macOS / Linux) and mobile (Android / iOS, including mobile browsers) are supported; the interface follows SiYuan's light / dark theme.
 
 ## Credits
 
@@ -121,4 +144,4 @@ The plugin was built after reading the source of these open-source projects; the
 
 Third-party references, build dependencies and license compatibility are documented in [`THIRD-PARTY-NOTICES_en.md`](THIRD-PARTY-NOTICES_en.md).
 
-Questions and bug reports: [GitHub Issues](https://github.com/Clymer-git/siyuan-plugin-annotate/issues). Released under AGPL-3.0 — fork it and change it, but derivative works must stay open under the same license.
+Questions and bug reports: [GitHub Issues](https://github.com/Clymer-git/siyuan-plugin-annotate/issues). Released under AGPL-3.0 — fork it and change it, but derivative works must be released under AGPL-3.0 with source.

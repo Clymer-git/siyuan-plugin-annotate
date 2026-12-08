@@ -17,9 +17,10 @@ import {Plugin, getFrontend, showMessage} from "siyuan";
 import {setI18n, tr} from "./i18n";
 import {readImageTarget, supportsFrontend, type ImageTarget} from "./platform";
 import {AnnotEditor, THEME_STORAGE_KEY} from "./editor/AnnotEditor";
-import {DocumentPreview} from "./editor/preview";
 import {QuickEntry, ICON_PATH, ICON_VIEWBOX} from "./quickEntry";
 import {attachStorage, flushStorage} from "./storage";
+import {resumeUnusedAssetCleanups} from "./assetCleanup";
+import {disposeWebPEncoder} from "./editor/imageCodec";
 
 const ROOT_SELECTOR = '[data-annot-plugin-root="siyuan-plugin-annotate"]';
 
@@ -28,7 +29,6 @@ const MENU_ITEM_ID = "siyuan-plugin-annotate__open";
 
 export default class AnnotatePlugin extends Plugin {
     private editor: AnnotEditor | null = null;
-    private preview: DocumentPreview | null = null;
     private quickEntry: QuickEntry | null = null;
 
     async onload(): Promise<void> {
@@ -47,6 +47,7 @@ export default class AnnotatePlugin extends Plugin {
                 await this.saveData("data", payload);
             });
         }
+        resumeUnusedAssetCleanups();
         // 桌面端与移动端都注册：移动端长按图片同样会走 open-menu-image。
         let frontend = "";
         try {
@@ -65,30 +66,25 @@ export default class AnnotatePlugin extends Plugin {
             );
             this.quickEntry.start();
         }
-        // 文档内只读预览：只为升级前、还没转成新 PNG 封装的老图服务
-        if (!this.preview) {
-            this.preview = new DocumentPreview();
-            this.preview.start();
-        }
     }
 
-    onunload(): void {
-        flushStorage();
+    onunload(): Promise<void> {
+        const flushing = flushStorage();
         this.eventBus.off(EVENT_OPEN_MENU_IMAGE, this.handleOpenMenuImage);
         this.quickEntry?.stop();
         this.quickEntry = null;
-        this.preview?.destroy();
-        this.preview = null;
         this.closeEditor();
+        disposeWebPEncoder();
         // 兜底：即使编辑器曾被异常中断，也把挂在页面上的浮层清干净。
         // 这里不假设一定有 DOM（某些宿主会在卸载阶段提前销毁文档）。
         if (typeof document !== "undefined") {
             document.querySelectorAll(ROOT_SELECTOR).forEach((element) => element.remove());
         }
+        return flushing;
     }
 
-    uninstall(): void {
-        this.onunload();
+    async uninstall(): Promise<void> {
+        await this.onunload();
         try {
             localStorage.removeItem(THEME_STORAGE_KEY);
         } catch {
@@ -181,6 +177,6 @@ export default class AnnotatePlugin extends Plugin {
         if (!this.editor) return;
         const editor = this.editor;
         this.editor = null;
-        editor.close();
+        editor.close(true);
     }
 }

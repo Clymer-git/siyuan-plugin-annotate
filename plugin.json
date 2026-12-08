@@ -2,8 +2,8 @@
   "name": "siyuan-plugin-annotate",
   "author": "Clymer-git",
   "url": "https://github.com/Clymer-git/siyuan-plugin-annotate",
-  "version": "1.5.0",
-  "minAppVersion": "3.0.12",
+  "version": "1.6.0",
+  "minAppVersion": "3.8.5",
   "kernels": [
     "all"
   ],
@@ -22,9 +22,9 @@
     "en": "Annotate"
   },
   "description": {
-    "default": "在思源笔记里给图片画箭头、序号、文字、形状、马赛克与模糊，还能旋转、翻转、裁剪；保存后覆盖原图，一张 PNG 既是成品也是可继续编辑的工程，不产生多余资源。",
-    "zh-CN": "在思源笔记里给图片画箭头、序号、文字、形状、马赛克与模糊，还能旋转、翻转、裁剪；保存后覆盖原图，一张 PNG 既是成品也是可继续编辑的工程，不产生多余资源。",
-    "en": "Annotate and crop images right inside SiYuan — saving overwrites the same PNG with the artwork and editable data embedded, so the image stays re-editable and no extra assets pile up."
+    "default": "在思源笔记里标注、裁剪图片，支持标准模式 PNG 与轻量模式 WebP；同格式覆盖所有引用，跨格式只换当前链接，可自动清理无引用旧图。",
+    "zh-CN": "在思源笔记里标注、裁剪图片，支持标准模式 PNG 与轻量模式 WebP；同格式覆盖所有引用，跨格式只换当前链接，可自动清理无引用旧图。",
+    "en": "Annotate and crop images inside SiYuan with Standard PNG or Lightweight WebP output. Matching formats update every reference; format changes relink only the current image, with optional cleanup of unreferenced old files."
   },
   "icon": "icon.png",
   "preview": "preview.png",
@@ -42,6 +42,7 @@
     "annotate",
     "image",
     "png",
+    "webp",
     "annotation",
     "crop"
   ]

@@ -9,6 +9,7 @@ import {readFile} from "node:fs/promises";
 import {createRequire} from "node:module";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
+import {inflate} from "pako";
 
 const require = createRequire(import.meta.url);
 const {JSDOM, VirtualConsole} = require("D:/WorkBuddy/siyuan-plugin/siyuan-plugin-BlockBar/node_modules/jsdom");
@@ -122,6 +123,8 @@ class FakePlugin {
             once: (type, cb) => listeners.set(type, cb),
         };
     }
+    async loadData(name) { return this.data[name] ?? null; }
+    async saveData(name, data) { this.data[name] = data; }
 }
 const listeners = new Map();
 const insertedContents = [];
@@ -185,6 +188,9 @@ function makeDetail() {
 
 const plugin = new PluginClass({app: {}, name: "siyuan-plugin-annotate", displayName: "勾画阁·猫抓", i18n: {}});
 plugin.onload();
+// 配置已迁移到官方 saveData；测试统一从这里读，localStorage 仅作为旧数据迁移兜底
+const stored = (key) => plugin.data?.data?.[key] ?? win.localStorage.getItem(key);
+const waitStore = () => new Promise((resolve) => setTimeout(resolve, 350));
 
 // 反复打开关闭三次
 for (let round = 1; round <= 3; round++) {
@@ -286,10 +292,13 @@ if (process.argv[3] === "--arrow") {
     ptr("pointerup", {x: 400, y: 300});
     check("M2 松开后生成 1 个箭头", objectCount() === 1, `${objectCount()} 个`);
     check("M2 绘制后保持当前工具（不再自动回选择）", svg.getAttribute("data-active-tool") === "arrow");
-    // 起点 / 终点 / 曲线 + 新增的「移动」抓手 = 4
-    check("M2 新箭头自动选中并出现 4 个手柄（含移动抓手）",
-        overlayLayer()?.querySelectorAll("[data-handle]").length === 4 &&
-        !!overlayLayer()?.querySelector('[data-handle="move"]'),
+    // 移动按钮已移除：对象本体可直接拖动，选中后只留起点 / 终点 / 曲线三个手柄
+    check("M2 新箭头自动选中并出现起点 / 终点 / 曲线三个手柄，不再有移动抓手",
+        overlayLayer()?.querySelectorAll("[data-handle]").length === 3 &&
+        !!overlayLayer()?.querySelector('[data-handle="start"]') &&
+        !!overlayLayer()?.querySelector('[data-handle="end"]') &&
+        !!overlayLayer()?.querySelector('[data-handle="curve"]') &&
+        !overlayLayer()?.querySelector('[data-handle="move"]'),
         String(overlayLayer()?.querySelectorAll("[data-handle]").length));
     check("M2 直线路径为 L", shapeD().includes(" L "), shapeD());
     check("M2 撤销按钮变为可用", q('[data-action="undo"]')?.disabled === false);
@@ -692,18 +701,19 @@ if (process.argv[3] === "--m3") {
     ptr("pointerdown", {x: 80, y: 420});
     let textArea = q(".annot-text-editor");
     check("M3 文字工具点一下即进入编辑态", !!textArea);
-    check("M3 输入框透明无白底 / 边框 / 阴影（所见即所得）",
+    check("M3 输入框透明无白底 / 边框 / 阴影，画布字形单独隐藏",
         /background:\s*transparent\s*!important/.test(css) &&
         /border:\s*0\s*!important/.test(css) &&
         /box-shadow:\s*none\s*!important/.test(css) &&
-        /\.annot-object\.is-editing\s*\{\s*visibility:\s*hidden/.test(css), "");
-    // 空文字时输入框宽度＝两个半字高（文字包围盒最小宽度 2 字 + 半字余量）
-    const expectM3Width = 2.5 * Number.parseFloat(textArea?.style.fontSize || "0");
+        /\.annot-object\.is-editing text\.annot-shape\s*\{[^}]*visibility:\s*hidden/.test(css), "");
+    // 空文字时输入框至少两字宽，再按实测文字宽加 20% 余量
+    const m3FontSize = Number.parseFloat(textArea?.style.fontSize || "0");
+    const m3Width = Number.parseFloat(textArea?.style.width || "0");
     check("M3 输入框不加内边距 / 底色，宽度贴着文字且允许自动换行",
         textArea?.wrap === "soft" && textArea?.style.lineHeight === "1.25" &&
         !textArea?.style.background && !textArea?.style.padding &&
-        Math.abs(Number.parseFloat(textArea?.style.width || "0") - expectM3Width) < 0.6,
-        `wrap=${textArea?.wrap} width=${textArea?.style.width} fs=${textArea?.style.fontSize} zoom=${readViewport().zoom} 期望 ${expectM3Width.toFixed(1)}`);
+        m3Width >= m3FontSize * 2 - 0.6,
+        `wrap=${textArea?.wrap} width=${textArea?.style.width} fs=${textArea?.style.fontSize} zoom=${readViewport().zoom}`);
     // 真实浏览器回归：pointerup 之后会派发 click，target 是画布 SVG。
     // 工具栏点击委托绝不能把画布当成工具按钮，否则输入框会被立刻销毁。
     svg.dispatchEvent(new win.MouseEvent("click", {bubbles: true, cancelable: true}));
@@ -1290,11 +1300,11 @@ if (process.argv[3] === "--m3") {
         highlightRectShape.getAttribute("stroke") === "none" &&
         /^rgba\(/.test(highlightRectShape.getAttribute("fill") || ""),
         `stroke=${highlightRectShape?.getAttribute("stroke")} fill=${highlightRectShape?.getAttribute("fill")}`);
-    check("v1.1.0 矩形高亮是独立对象：画完自动选中，四角缩放手柄齐全且不带旋转手柄",
+    check("v1.1.0 矩形高亮是独立对象：画完自动选中，缩放手柄齐全且无移动/旋转手柄",
         !!highlightRectGroup?.getAttribute("data-object-id") &&
         !!win.document.querySelector('[data-handle="resize:nw"]') &&
         !!win.document.querySelector('[data-handle="resize:se"]') &&
-        !!win.document.querySelector('[data-handle="move"]') &&
+        !win.document.querySelector('[data-handle="move"]') &&
         !win.document.querySelector('[data-handle="rotate"]'),
         `id=${highlightRectGroup?.getAttribute("data-object-id")}`);
     // 切回画笔模式，确认两种画法互不干扰
@@ -1353,13 +1363,14 @@ if (process.argv[3] === "--m3") {
     await tick();
 }
 
-// ---------------------------------------------------------------- 里程碑四：sidecar 持久化 + PNG 导出
+// ---------------------------------------------------------------- 里程碑四：PNG 内嵌工程数据持久化
 if (process.argv[3] === "--m4") {
     const INDEX_PATH = "data/storage/petal/siyuan-plugin-annotate/index.json";
     const files = new Map();
     const uploads = [];
     const blockUpdates = [];
     const attrSets = [];
+    const extraBlockAttrs = new Map();
     const putCalls = [];
     const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 
@@ -1377,22 +1388,32 @@ if (process.argv[3] === "--m4") {
     let pngVariant = 0;
     /** 用例在「这里内容应该变了」时调一次，模拟成品字节变化 */
     const bumpPng = () => { pngVariant += 1; };
-    /** 从 PNG 的 tEXt 块里把工程数据解出来（与 imagePackage.ts 的格式一致） */
+    /** 从 PNG 的 tEXt/zTXt 或 WebP 的 RIFF/zTXt 块里解出工程数据 */
     const readPacked = (buf) => {
         const bytes = Uint8Array.from(buf);
-        let offset = 8;
+        const webp = String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF";
+        let offset = webp ? 12 : 8;
         while (offset + 12 <= bytes.length) {
-            const length = (((bytes[offset] << 24) | (bytes[offset + 1] << 16)
-                | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0);
-            const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
-            if (type === "tEXt" && length < bytes.length - offset) {
-                const text = new TextDecoder().decode(bytes.subarray(offset + 8, offset + 8 + length));
-                const split = text.indexOf("\0");
-                if (split > 0 && text.slice(0, split) === "siyuan-plugin-annotate") {
-                    return JSON.parse(text.slice(split + 1));
+            const length = webp
+                ? ((bytes[offset + 4] | (bytes[offset + 5] << 8)
+                    | (bytes[offset + 6] << 16) | (bytes[offset + 7] << 24)) >>> 0)
+                : (((bytes[offset] << 24) | (bytes[offset + 1] << 16)
+                    | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0);
+            const typeOffset = webp ? offset : offset + 4;
+            const type = String.fromCharCode(...bytes.subarray(typeOffset, typeOffset + 4));
+            if ((type === "tEXt" || type === "zTXt") && length <= bytes.length - offset - 8) {
+                const data = bytes.subarray(offset + 8, offset + 8 + length);
+                const key = "siyuan-plugin-annotate";
+                if (new TextDecoder().decode(data.subarray(0, key.length)) === key && data[key.length] === 0) {
+                    let payload = data.subarray(key.length + 1);
+                    if (type === "zTXt") {
+                        if (payload[0] !== 0) return null;
+                        payload = inflate(payload.subarray(1));
+                    }
+                    return JSON.parse(new TextDecoder().decode(payload));
                 }
             }
-            offset += 12 + length;
+            offset += webp ? 8 + length + (length & 1) : 12 + length;
         }
         return null;
     };
@@ -1413,18 +1434,44 @@ if (process.argv[3] === "--m4") {
     // 一次保存的顺序是「先写文件、再改笔记」，所以最近一次写入就是本次成品
     const savedAsset = () => lastWritten() || lastBlockImage();
     const removedAssets = [];
-    // 默认认为没有别处引用；个别用例可以改 refCount 模拟「被别的文档引用」
-    let refCount = 0;
+    const cleanupRequests = [];
+    let cleanupGate = null;
+    let putFileGate = null;
+    const putFailures = new Map();
+    const renameCalls = [];
+    const renameFailures = new Map();
+    const renameConflictOnce = new Set();
+    const renameHttpConflictOnce = new Set();
+    const assetReferences = new Map();
+    let referenceQueryCount = 0;
+    const incompleteAssetReferences = new Set();
+    let attrReadFailure = false;
+    let updateBlockFailure = false;
+    // 个别旧图始终被其它文档引用；重试期间不能因为这个标记变化而误删。
+    const referencedAssets = new Set();
+    const cleanupFailures = new Map();
 
     // 模拟思源文件 API 与上传接口（资源内容是二进制，按字节存）
+    const realFetch = globalThis.fetch;
     globalThis.fetch = async (url, options = {}) => {
         const endpoint = String(url);
+        if (endpoint.startsWith("data:")) return realFetch(url, options);
+        if (endpoint.startsWith("/assets/")) {
+            const data = files.get("data" + endpoint);
+            return new Response(data ?? "not found", {status: data === undefined ? 404 : 200});
+        }
         if (endpoint === "/api/file/getFile") {
             const {path: filePath} = JSON.parse(options.body);
             const data = files.get(filePath);
-            return new Response(data ?? "not found", {
-                status: data === undefined ? 404 : 200,
-                headers: {"Content-Type": "application/json"},
+            if (data === undefined) {
+                return new Response(JSON.stringify({code: 404, msg: "file does not exist", data: null}), {
+                    status: 200,
+                    headers: {"Content-Type": "application/json"},
+                });
+            }
+            return new Response(data, {
+                status: 200,
+                headers: {"Content-Type": "application/octet-stream"},
             });
         }
         if (endpoint === "/api/file/putFile") {
@@ -1432,8 +1479,54 @@ if (process.argv[3] === "--m4") {
             const filePath = form.get("path");
             const file = form.get("file");
             putCalls.push(filePath);
+            if (putFileGate) await putFileGate;
+            const failures = putFailures.get(filePath) || 0;
+            if (failures > 0) {
+                putFailures.set(filePath, failures - 1);
+                return new Response(JSON.stringify({code: -1, msg: "injected put failure", data: null}), {status: 200});
+            }
             files.set(filePath, Buffer.from(await file.arrayBuffer()));
             return new Response(JSON.stringify({code: 0, msg: "", data: null}), {status: 200});
+        }
+        if (endpoint === "/api/file/renameFile") {
+            const {path: filePath, newPath} = JSON.parse(options.body);
+            renameCalls.push({path: filePath, newPath});
+            if (renameConflictOnce.delete(newPath)) {
+                files.set(newPath, PNG_BYTES);
+                return new Response(JSON.stringify({code: 409, msg: "path already exists"}), {status: 200});
+            }
+            if (renameHttpConflictOnce.delete(newPath)) {
+                files.set(newPath, PNG_BYTES);
+                return new Response(JSON.stringify({code: 409, msg: "path already exists"}), {status: 409});
+            }
+            const failures = renameFailures.get(newPath) || 0;
+            if (failures > 0) {
+                renameFailures.set(newPath, failures - 1);
+                return new Response(JSON.stringify({code: -1, msg: "injected rename failure", data: null}), {status: 200});
+            }
+            const data = files.get(filePath);
+            if (data === undefined) {
+                return new Response(JSON.stringify({code: -1, msg: "missing source", data: null}), {status: 404});
+            }
+            if (files.has(newPath)) {
+                return new Response(JSON.stringify({code: -1, msg: "path already exists", data: null}), {status: 409});
+            }
+            files.set(newPath, data);
+            files.delete(filePath);
+            return new Response(JSON.stringify({code: 0, msg: "", data: null}), {status: 200});
+        }
+        if (endpoint === "/api/asset/findAssetReferences") {
+            referenceQueryCount++;
+            const {path: assetPath} = JSON.parse(options.body);
+            return new Response(JSON.stringify({
+                code: 0,
+                msg: "",
+                data: {
+                    references: assetReferences.get(assetPath) || [],
+                    skippedNotebooks: incompleteAssetReferences.has(assetPath) ? ["busy-notebook"] : [],
+                    unavailableAttributeViews: [],
+                },
+            }), {status: 200});
         }
         if (endpoint === "/upload") {
             const form = options.body;
@@ -1448,13 +1541,22 @@ if (process.argv[3] === "--m4") {
         }
         if (endpoint === "/api/block/updateBlock") {
             const body = JSON.parse(options.body);
+            if (updateBlockFailure) {
+                return new Response(JSON.stringify({code: -1, msg: "injected update failure", data: null}), {status: 200});
+            }
             blockUpdates.push(body);
             return new Response(JSON.stringify({code: 0, msg: "", data: null}), {status: 200});
         }
         if (endpoint === "/api/attr/getBlockAttrs") {
             const {id} = JSON.parse(options.body);
+            if (attrReadFailure) {
+                return new Response(JSON.stringify({code: -1, msg: "injected attrs failure", data: null}), {status: 200});
+            }
             return new Response(JSON.stringify({
-                code: 0, msg: "", data: {id, updated: "20261108180000", style: "text-align: center;"},
+                code: 0, msg: "", data: {
+                    id, updated: "20261108180000", style: "text-align: center;",
+                    ...(extraBlockAttrs.get(id) || {}),
+                },
             }), {status: 200});
         }
         if (endpoint === "/api/attr/setBlockAttrs") {
@@ -1476,18 +1578,29 @@ if (process.argv[3] === "--m4") {
         }
         if (endpoint === "/api/asset/removeUnusedAsset") {
             const {path: assetPath} = JSON.parse(options.body);
+            cleanupRequests.push(assetPath);
+            if (referencedAssets.has(assetPath)) {
+                return new Response(JSON.stringify({code: -1, msg: "localized refusal", data: null}), {status: 200});
+            }
+            const failures = cleanupFailures.get(assetPath) || 0;
+            if (failures > 0) {
+                cleanupFailures.set(assetPath, failures - 1);
+                return new Response(JSON.stringify({code: -1, msg: "index not ready", data: null}), {status: 200});
+            }
+            const gate = cleanupGate;
+            if (gate) await gate;
             removedAssets.push(`data/${assetPath}`);
             files.delete(`data/${assetPath}`);
             return new Response(JSON.stringify({code: 0, msg: "", data: null}), {status: 200});
         }
         if (endpoint === "/api/query/sql") {
-            return new Response(JSON.stringify({code: 0, msg: "", data: [{n: refCount}]}), {status: 200});
+            return new Response(JSON.stringify({code: 0, msg: "", data: [{n: referencedAssets.size}]}), {status: 200});
         }
         return new Response("not found", {status: 404});
     };
 
     // 普通底图资源：保存时会读它们的字节内嵌成完整原图
-    for (const name of ["demo.png", "photo.png", "caption.png", "mixed.png", "list.png", "with-overlay.png", "bg.png", "renamed.png", "photo.jpg", "legacy-annot.svg"]) {
+    for (const name of ["demo.png", "photo.png", "caption.png", "mixed.png", "list.png", "bg.png", "renamed.png", "photo.jpg", "shared.jpg"]) {
         files.set("data/assets/" + name, "FAKE-IMAGE-BYTES");
     }
 
@@ -1500,7 +1613,19 @@ if (process.argv[3] === "--m4") {
         }
         get src() { return this._src; }
     };
-    win.HTMLCanvasElement.prototype.getContext = () => ({drawImage() {}, fillRect() {}, fillStyle: ""});
+    win.HTMLCanvasElement.prototype.getContext = () => ({
+        drawImage() {}, fillRect() {}, fillStyle: "",
+        getImageData(_x, _y, width, height) {
+            const data = new Uint8ClampedArray(width * height * 4);
+            for (let i = 0; i < data.length; i += 4) {
+                data[i] = (i * 31) & 255;
+                data[i + 1] = (i * 17) & 255;
+                data[i + 2] = (i * 13) & 255;
+                data[i + 3] = 255;
+            }
+            return {data, width, height};
+        },
+    });
     win.HTMLCanvasElement.prototype.toDataURL = () => "data:image/png;base64,AAAA";
     win.HTMLCanvasElement.prototype.toBlob = function (callback) {
         callback(new Blob([pngVariant % 2 === 1 ? PNG_BYTES_ALT : PNG_BYTES], {type: "image/png"}));
@@ -1565,6 +1690,13 @@ if (process.argv[3] === "--m4") {
         !!q('[data-action="save"]') && !q('[data-action="export"]') &&
         !Array.from(win.document.querySelectorAll(".annot-titlebar .annot-btn"))
             .some((el) => (el.textContent || "").includes("导出")));
+    check("M4 保存模式默认标准 PNG，轻量 WebP 和清理开关带提示与无障碍标签",
+        q('[data-role="save-mode-select"]')?.value === "quality" &&
+        q('[data-role="save-mode-select"] option[value="space"]')?.textContent === "轻量模式（WebP）" &&
+        !!q('[data-role="save-mode-select"]')?.getAttribute("title") &&
+        !!q('[data-role="save-mode-select"]')?.getAttribute("aria-label") &&
+        q('[data-action="auto-cleanup"]')?.getAttribute("aria-pressed") === "true" &&
+        !!q('[data-action="auto-cleanup"]')?.getAttribute("title"));
     draw("arrow", {x: 60, y: 60}, {x: 220, y: 140});
     draw("rect", {x: 260, y: 60}, {x: 420, y: 180});
     click('button[data-tool="text"]');
@@ -1576,7 +1708,7 @@ if (process.argv[3] === "--m4") {
     check("M4 保存前有三个标注", count() === 3, `${count()} 个`);
 
     // 2) 首次保存：就地覆盖同一个 PNG，不产生新资源 / 附档 / 笔记改动
-    const firstAsset = "assets/demo.png";   // v0.10.11：路径始终不变
+    const firstAsset = "assets/demo.png";   // 独占引用的 PNG：路径不变
     const fileKeysBefore = new Set(files.keys());
     click('[data-action="save"]');
     await settle();
@@ -1634,9 +1766,26 @@ if (process.argv[3] === "--m4") {
     svg = win.document.querySelector('[data-role="svg"]');
     bumpPng();   // 这里画面确实变了
     draw("rect", {x: 200, y: 200}, {x: 400, y: 380});
-    click('[data-action="save"]');
-    await new Promise((resolve) => setTimeout(resolve, 300));
     const jpgAsset = "assets/photo-annot.png";
+    let releaseCleanup = () => {};
+    cleanupGate = new Promise((resolve) => { releaseCleanup = resolve; });
+    click('[data-action="save"]');
+    for (let i = 0; i < 100 && (q(".annot-root") || !cleanupRequests.includes("assets/photo.jpg")); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    check("M4 新图保存换链后先关闭窗口，后台清理不阻塞保存",
+        !q(".annot-root") && !!packedAt(jpgAsset) && blockUpdates.length === 1 &&
+        cleanupRequests.includes("assets/photo.jpg") && files.has("data/assets/photo.jpg"),
+        `窗口关闭=${!q(".annot-root")} / 清理请求=${cleanupRequests.join(",")}`);
+    check("M4 待清理队列在入队时立即落盘，不等待 300ms 防抖",
+        JSON.parse(plugin.data.data?.["siyuan-plugin-annotate:pending-unused-assets"] || "[]").includes("assets/photo.jpg"),
+        String(plugin.data.data?.["siyuan-plugin-annotate:pending-unused-assets"]));
+    releaseCleanup();
+    cleanupGate = null;
+    await settle();
+    check("M4 换链成功后后台清理无引用旧 JPG",
+        !files.has("data/assets/photo.jpg") && removedAssets.includes("data/assets/photo.jpg"),
+        `旧图存在=${files.has("data/assets/photo.jpg")} / 已清理=${removedAssets.join(",")}`);
     check("M4 非 PNG 首次保存只换一次链接，指向固定的 -annot.png",
         blockUpdates.length === 1 &&
         blockUpdates[0].data === '![我的图注](assets/photo-annot.png){: style="width: 300px;"}',
@@ -1670,17 +1819,74 @@ if (process.argv[3] === "--m4") {
     await settle();
     click('[data-action="save"]');
     await new Promise((resolve) => setTimeout(resolve, 300));
-    check("M4 内容没变再保存：只给 src 加缓存串刷新，不碰 srcset",
-        /^assets\/photo-annot\.png\?v=\d+$/.test(realImg.getAttribute("src") || "") &&
-        realImg.getAttribute("srcset") === null,
+    check("M4 内容没变再保存：保持干净 src 并强制刷新，不碰 srcset",
+        realImg.getAttribute("src") === jpgAsset && realImg.getAttribute("srcset") === null,
         String(realImg.getAttribute("src")));
     realHolder.remove();
-    check("M4 内容没变时反复保存仍覆盖同一个文件，不重复改笔记",
+    check("M4 内容没变再保存仍覆盖同一个文件，不重复改笔记",
         blockUpdates.length === 0 &&
-        putCalls.filter((path) => path === "data/assets/photo-annot.png").length === 2,
-        `${blockUpdates.length} 次更新 / ${putCalls.filter((path) => path === "data/assets/photo-annot.png").length} 次写入`);
+        putCalls.slice(writesBefore).filter((path) => path === "data/assets/photo-annot.png").length === 1,
+        `${blockUpdates.length} 次更新 / 本次 ${putCalls.slice(writesBefore).filter((path) => path === "data/assets/photo-annot.png").length} 次写入`);
     click('[data-action="close"]');
     await settle();
+
+    // 2b-toggle) 自动清理可关闭并跨编辑器会话保持；重新开启后恢复后台清理
+    files.set("data/assets/no-cleanup.jpg", "NO-CLEANUP-JPG");
+    openResized("assets/no-cleanup.jpg", "block-NO-CLEANUP", "")?.click();
+    await settle();
+    click('[data-action="auto-cleanup"]');
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 关闭自动清理后跨格式另存但不清旧图",
+        !!packedAt("assets/no-cleanup-annot.png") && files.has("data/assets/no-cleanup.jpg") &&
+        !cleanupRequests.includes("assets/no-cleanup.jpg") &&
+        q('[data-action="auto-cleanup"]') === null, "旧图保留且未发出清理请求");
+
+    files.set("data/assets/cleanup-enabled.jpg", "CLEANUP-ENABLED-JPG");
+    openResized("assets/cleanup-enabled.jpg", "block-CLEANUP-ENABLED", "")?.click();
+    await settle();
+    check("M4 自动清理关闭状态会跨编辑器会话回显",
+        q('[data-action="auto-cleanup"]')?.getAttribute("aria-pressed") === "false" &&
+        !q('[data-action="auto-cleanup"]')?.classList.contains("is-active"),
+        String(q('[data-action="auto-cleanup"]')?.getAttribute("aria-pressed")));
+    click('[data-action="auto-cleanup"]');
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 重新开启后恢复后台清理无引用旧图",
+        cleanupRequests.includes("assets/cleanup-enabled.jpg") &&
+        !files.has("data/assets/cleanup-enabled.jpg") &&
+        plugin.data.data?.["siyuan-plugin-annotate:auto-cleanup-old-assets"] === "true",
+        cleanupRequests.join(","));
+
+    // 2b-shared) 旧图仍被其它内容引用时，新图照常保存，旧图由思源拒绝删除并保留
+    referencedAssets.add("assets/shared.jpg");
+    openResized("assets/shared.jpg", "block-SHARED", "")?.click();
+    await settle();
+    svg = win.document.querySelector('[data-role="svg"]');
+    draw("rect", {x: 100, y: 100}, {x: 240, y: 220});
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 旧图仍被引用时保留旧图，不影响新图保存与关闭",
+        !q(".annot-root") && !!packedAt("assets/shared-annot.png") &&
+        files.has("data/assets/shared.jpg") && !removedAssets.includes("data/assets/shared.jpg") &&
+        cleanupRequests.includes("assets/shared.jpg"),
+        `旧图存在=${files.has("data/assets/shared.jpg")} / 新图=${!!packedAt("assets/shared-annot.png")}`);
+    files.set("data/assets/retry.jpg", "RETRY-JPG");
+    cleanupFailures.set("assets/retry.jpg", 1);
+    openResized("assets/retry.jpg", "block-RETRY", "")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    check("M4 资源索引暂时未更新时后台重试并清理旧图",
+        cleanupRequests.filter((path) => path === "assets/retry.jpg").length === 2 &&
+        !files.has("data/assets/retry.jpg") && !q(".annot-root"),
+        cleanupRequests.filter((path) => path === "assets/retry.jpg").join(","));
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    check("M4 仍被引用的旧图三轮后保留且停止重试",
+        cleanupRequests.filter((path) => path === "assets/shared.jpg").length === 3 &&
+        files.has("data/assets/shared.jpg") && !removedAssets.includes("data/assets/shared.jpg"),
+        `${cleanupRequests.filter((path) => path === "assets/shared.jpg").length} 次`);
+    blockUpdates.length = 0;
 
     // 2c) 图片带图注：PNG 路径不变，笔记内容和图注 DOM 都不需要动
     const titledBlock = win.document.createElement("div");
@@ -1866,41 +2072,6 @@ if (process.argv[3] === "--m4") {
     click('[data-action="close"]');
     await settle();
 
-    // 9) 段落里本来就有只读预览层（里面有文字标注）时也不能被误判
-    blockUpdates.length = 0;
-    const openWithOverlay = (assetPath, blockId) => {
-        const block = win.document.createElement("div");
-        block.setAttribute("data-node-id", blockId);
-        block.setAttribute("data-type", "NodeParagraph");
-        block.innerHTML = `<span data-type="img"><span> </span><span>` +
-            `<img data-src="${assetPath}" src="${assetPath}">` +
-            `<svg class="annot-doc-overlay"><text x="10" y="30">这里需要重点看</text></svg>` +
-            `</span><span> </span></span>`;
-        const img = block.querySelector("img");
-        const detail = {
-            protyle: {},
-            element: {
-                querySelector: (sel) => (sel === "img" ? img : null),
-                closest: (sel) => (sel === "[data-node-id]" ? block : null),
-            },
-            menu: {addItem: () => {}, addSeparator: () => {}},
-        };
-        listeners.get("open-menu-image")?.({detail});
-        return mainMenuItems[mainMenuItems.length - 1];
-    };
-    openWithOverlay("assets/with-overlay.png", "block-O").click();
-    await settle();
-    bumpPng();   // 这里画面确实变了
-    click('[data-canvas-op="rotate-cw"]');
-    await settle();
-    click('[data-action="save"]');
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    check("M4 段落里已有标注预览层也能就地写回图片",
-        blockUpdates.length === 0 && !!packedAt("assets/with-overlay.png"),
-        `${blockUpdates.length} 次更新`);
-    click('[data-action="close"]');
-    await settle();
-
     // 10) 画布底色随工程数据一起保存
     blockUpdates.length = 0;
     openMixed("assets/bg.png", "block-B").click();
@@ -1921,34 +2092,426 @@ if (process.argv[3] === "--m4") {
     click('[data-action="close"]');
     await settle();
 
-    // 11) 升级前留下的 -annot.svg：只读兼容，保存一次就自动转成新封装
-    const legacyScene = {
-        version: 2, objects: [],
-        canvas: {width: 10, height: 10, naturalWidth: 10, naturalHeight: 10,
-            matrix: {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0}, background: null},
-        blockId: "block-OLD", assetPath: "assets/legacy-annot.svg",
-        imageWidth: 10, imageHeight: 10,
-    };
-    const legacySvg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"'
-        + ' viewBox="0 0 10 10" data-annot="siyuan-annotate-svg">'
-        + `<metadata id="annotate-scene" data-encoding="base64">${Buffer.from(JSON.stringify(legacyScene)).toString("base64")}</metadata>`
-        + '<image id="annotate-source" x="0" y="0" width="10" height="10" href="data:image/png;base64,AAAA"/></svg>';
-    files.set("data/assets/legacy-annot.svg", legacySvg);
-    openWith("assets/legacy-annot.svg", "block-OLD")?.click();
+    // 11) 保存防重入：挂起第一次写入后，再点保存和取消都不得启动第二条保存链路
+    openWith("assets/demo.png", "block-A")?.click();
     await settle();
-    check("M4 老版 -annot.svg 仍能打开并拆出画布",
-        q('[data-role="transform"]')?.style.width === "10px",
-        String(q('[data-role="transform"]')?.style.width));
+    let releasePut = () => {};
+    putFileGate = new Promise((resolve) => { releasePut = resolve; });
+    const putsBeforeDouble = putCalls.length;
+    const demoWritesBeforeDouble = putCalls.filter((path) => path === "data/assets/demo.png").length;
+    click('[data-action="save"]');
+    click('[data-action="save"]');
+    click('[data-action="close"]');
+    for (let i = 0; i < 100 && putCalls.length === putsBeforeDouble; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    check("M4 保存中重复保存和取消不会重入或隐式关闭",
+        !!q(".annot-root") && q('[data-action="save"]')?.disabled === true &&
+        putCalls.length === putsBeforeDouble + 1,
+        `${putCalls.length - putsBeforeDouble} 次写入`);
+    putFileGate = null;
+    releasePut();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 挂起恢复后只提交一次正式图片",
+        putCalls.filter((path) => path === "data/assets/demo.png").length === demoWritesBeforeDouble + 1 && !q(".annot-root"),
+        putCalls.filter((path) => path === "data/assets/demo.png").join(","));
+
+    // 12) 固定名字已被无关联图片占用：必须换唯一名字，原 PNG 字节不变
+    files.set("data/assets/collision.jpg", "ORIGINAL-JPG");
+    files.set("data/assets/collision-annot.png", PNG_BYTES);
+    blockUpdates.length = 0;
+    openWith("assets/collision.jpg", "block-COLLISION")?.click();
+    await settle();
     click('[data-action="save"]');
     await new Promise((resolve) => setTimeout(resolve, 300));
-    check("M4 老图保存一次就升级成新的 PNG 封装",
-        !!packedAt("assets/legacy-annot.png"),
-        [...files.keys()].filter((key) => key.includes("legacy")).join(","));
+    const collisionLink = lastBlockImage();
+    check("M4 目标 PNG 撞名时自动换唯一文件名",
+        /^assets\/collision-annot-[0-9a-f]{8}\.png$/.test(collisionLink) &&
+        files.get("data/assets/collision-annot.png").equals(PNG_BYTES) && !!packedAt(collisionLink),
+        collisionLink);
+
+    // 13) 同段两张 JPG/PNG：使用 DOM 定点替换，另一张图片和正文都保留
+    files.set("data/assets/twin.jpg", "TWIN-JPG");
+    files.set("data/assets/other.png", PNG_BYTES);
+    const luteSource = await readFile("D:/WorkBuddy/siyuan-plugin/siyuan-src/siyuan-master/app/stage/protyle/js/lute/lute.min.js", "utf8");
+    new Function(luteSource)();
+    const lute = (globalThis.Lute || win.Lute).New();
+    const twinBlock = win.document.createElement("div");
+    twinBlock.innerHTML = lute.Md2BlockDOM("![one](assets/twin.jpg) ![two](assets/other.png)")
+        .replace(/data-node-id="[^"]+"/, 'data-node-id="block-TWIN"');
+    win.document.body.append(twinBlock);
+    blockUpdates.length = 0;
+    listeners.get("open-menu-image")?.({detail: {
+        protyle: {}, element: twinBlock.querySelector('[data-type="img"]'),
+        menu: {addItem: () => {}, addSeparator: () => {}},
+    }});
+    mainMenuItems[mainMenuItems.length - 1]?.click();
+    await settle();
+    svg = q('[data-role="svg"]');
+    draw("arrow", {x: 70, y: 70}, {x: 180, y: 150});
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const twinUpdate = blockUpdates[blockUpdates.length - 1];
+    check("M4 多图片段落只替换当前图片，另一张图片不丢",
+        twinUpdate?.dataType === "dom" && twinUpdate.data.includes('data-src="assets/twin-annot.png"') &&
+        twinUpdate.data.includes('data-src="assets/other.png"'), twinUpdate?.data || "missing");
+    const twinSaved = lute.SpinBlockDOM(twinUpdate?.data || "");
+    check("M4 多图片写回经真实 Lute 解析仍是段落而非 HTML 块",
+        twinSaved.includes('data-type="NodeParagraph"') && !twinSaved.includes('data-type="NodeHTMLBlock"') &&
+        !twinSaved.includes("<protyle-html"), twinSaved);
+    twinBlock.innerHTML = twinUpdate.data;
+    listeners.get("open-menu-image")?.({detail: {
+        protyle: {}, element: twinBlock.querySelectorAll('[data-type="img"]')[1],
+        menu: {addItem: () => {}, addSeparator: () => {}},
+    }});
+    mainMenuItems[mainMenuItems.length - 1]?.click();
+    await settle();
+    svg = q('[data-role="svg"]');
+    draw("rect", {x: 230, y: 90}, {x: 360, y: 190});
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 同块两张不同原图连续编辑仍各自保存",
+        packedAt("assets/twin-annot.png")?.scene?.objects?.[0]?.type === "arrow" &&
+        packedAt("assets/twin-annot.png")?.scene?.objects?.length === 1 &&
+        packedAt("assets/other.png")?.scene?.objects?.[0]?.type === "rect" &&
+        packedAt("assets/other.png")?.scene?.objects?.length === 1,
+        `第一张=${packedAt("assets/twin-annot.png")?.scene?.objects?.map((object) => object.type)} / `
+        + `第二张=${packedAt("assets/other.png")?.scene?.objects?.map((object) => object.type)}`);
+    twinBlock.remove();
+
+    // 13a2) 同一 JPG 在同块插入两次：第二张不能复用第一张的 -annot.png
+    files.set("data/assets/duplicate.jpg", "DUPLICATE-JPG");
+    referencedAssets.add("assets/duplicate.jpg");
+    const duplicateJpgBlock = win.document.createElement("div");
+    duplicateJpgBlock.innerHTML = lute.Md2BlockDOM("![one](assets/duplicate.jpg) ![two](assets/duplicate.jpg)")
+        .replace(/data-node-id="[^"]+"/, 'data-node-id="block-DUPLICATE-JPG"');
+    win.document.body.append(duplicateJpgBlock);
+    for (let index = 0; index < 2; index++) {
+        listeners.get("open-menu-image")?.({detail: {
+            protyle: {}, element: duplicateJpgBlock.querySelectorAll('[data-type="img"]')[index],
+            menu: {addItem: () => {}, addSeparator: () => {}},
+        }});
+        mainMenuItems[mainMenuItems.length - 1]?.click();
+        await settle();
+        svg = q('[data-role="svg"]');
+        draw(index === 0 ? "arrow" : "rect", {x: 80 + index * 180, y: 80}, {x: 180 + index * 180, y: 170});
+        click('[data-action="save"]');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        duplicateJpgBlock.innerHTML = blockUpdates.at(-1).data;
+    }
+    const duplicateJpgPaths = Array.from(duplicateJpgBlock.querySelectorAll("img"), (img) => img.getAttribute("data-src"));
+    check("M4 同一 JPG 同块两次连续编辑生成两个独立成品",
+        duplicateJpgPaths[0] === "assets/duplicate-annot.png" &&
+        /^assets\/duplicate-annot-[0-9a-f]{8}\.png$/.test(duplicateJpgPaths[1] || "") &&
+        duplicateJpgPaths[0] !== duplicateJpgPaths[1] &&
+        packedAt(duplicateJpgPaths[0])?.scene?.objects?.[0]?.type === "arrow" &&
+        packedAt(duplicateJpgPaths[1])?.scene?.objects?.[0]?.type === "rect",
+        duplicateJpgPaths.join(" / "));
+    duplicateJpgBlock.remove();
+
+    // 13a3) 同一 PNG 同块出现两次：同格式直接覆盖，两个引用一起读取新图
+    files.set("data/assets/duplicate.png", PNG_BYTES);
+    referencedAssets.add("assets/duplicate.png");
+    const duplicatePngBlock = win.document.createElement("div");
+    duplicatePngBlock.innerHTML = lute.Md2BlockDOM("![one](assets/duplicate.png) ![two](assets/duplicate.png)")
+        .replace(/data-node-id="[^"]+"/, 'data-node-id="block-DUPLICATE-PNG"');
+    win.document.body.append(duplicatePngBlock);
+    listeners.get("open-menu-image")?.({detail: {
+        protyle: {}, element: duplicatePngBlock.querySelector('[data-type="img"]'),
+        menu: {addItem: () => {}, addSeparator: () => {}},
+    }});
+    mainMenuItems[mainMenuItems.length - 1]?.click();
+    await settle();
+    svg = q('[data-role="svg"]');
+    draw("arrow", {x: 90, y: 90}, {x: 210, y: 180});
+    blockUpdates.length = 0;
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 同块相同 PNG 直接覆盖，两个引用都读取修改后的文件",
+        blockUpdates.length === 0 && !!packedAt("assets/duplicate.png") &&
+        packedAt("assets/duplicate.png")?.scene?.objects?.[0]?.type === "arrow" &&
+        duplicatePngBlock.querySelectorAll('img[data-src="assets/duplicate.png"]').length === 2,
+        `换链=${blockUpdates.length} / 原图工程=${packedAt("assets/duplicate.png")?.scene?.objects?.length}`);
+    duplicatePngBlock.remove();
+
+    // 13a4) 跨块、跨文档引用同一 PNG 时按设计直接覆盖，不做全库查询
+    files.set("data/assets/cross-block.png", PNG_BYTES);
+    referencedAssets.add("assets/cross-block.png");
+    assetReferences.set("assets/cross-block.png", [
+        {blockID: "block-CROSS-A", rootID: "doc-A"},
+        {blockID: "block-CROSS-B", rootID: "doc-B"},
+    ]);
+    openWith("assets/cross-block.png", "block-CROSS-A")?.click();
+    await settle();
+    blockUpdates.length = 0;
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 跨块和跨文档引用同一 PNG 时直接覆盖且不换链",
+        blockUpdates.length === 0 && !!packedAt("assets/cross-block.png") &&
+        !files.has("data/assets/cross-block-annot.png"),
+        `换链=${blockUpdates.length} / 原图工程=${packedAt("assets/cross-block.png")?.scene?.objects?.length}`);
+
+    // 13a5) 分配文件名后另一保存抢先落位：安全重命名返回冲突，再换随机名重试
+    files.set("data/assets/race.jpg", "RACE-JPG");
+    renameConflictOnce.add("data/assets/race-annot.png");
+    openWith("assets/race.jpg", "block-RACE")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const raceAsset = lastBlockImage();
+    check("M4 HTTP 200 + code 409 撞名时换名重试且不覆盖先完成文件",
+        /^assets\/race-annot-[0-9a-f]{8}\.png$/.test(raceAsset) &&
+        files.get("data/assets/race-annot.png").equals(PNG_BYTES) && !!packedAt(raceAsset) &&
+        renameCalls.filter((entry) => entry.newPath.startsWith("data/assets/race-annot")).length === 2,
+        `${raceAsset} / ${renameCalls.filter((entry) => entry.newPath.startsWith("data/assets/race-annot")).length} 次落位`);
+
+    files.set("data/assets/race-http.jpg", "RACE-HTTP-JPG");
+    renameHttpConflictOnce.add("data/assets/race-http-annot.png");
+    openWith("assets/race-http.jpg", "block-RACE-HTTP")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const raceHttpAsset = lastBlockImage();
+    check("M4 HTTP 409 撞名时同样换名重试",
+        /^assets\/race-http-annot-[0-9a-f]{8}\.png$/.test(raceHttpAsset) &&
+        files.get("data/assets/race-http-annot.png").equals(PNG_BYTES) && !!packedAt(raceHttpAsset) &&
+        renameCalls.filter((entry) => entry.newPath.startsWith("data/assets/race-http-annot")).length === 2,
+        `${raceHttpAsset} / ${renameCalls.filter((entry) => entry.newPath.startsWith("data/assets/race-http-annot")).length} 次落位`);
+
+    // 13a6) 引用接口不参与保存：即使模拟索引不完整也直接覆盖且不调用接口
+    files.set("data/assets/unknown-ref.png", PNG_BYTES);
+    referencedAssets.add("assets/unknown-ref.png");
+    incompleteAssetReferences.add("assets/unknown-ref.png");
+    openWith("assets/unknown-ref.png", "block-UNKNOWN-REF")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 保存不再调用全库引用接口，同格式直接覆盖",
+        referenceQueryCount === 0 && !!packedAt("assets/unknown-ref.png") &&
+        !files.has("data/assets/unknown-ref-annot.png"),
+        `全库查询=${referenceQueryCount} 次`);
+
+    // 13b) 行内 IAL、图注、自定义块属性与正文结构标记
+    files.set("data/assets/rich-inline.jpg", "RICH-INLINE-JPG");
+    extraBlockAttrs.set("block-RICH", {"custom-owner": "keep-me", "memo": " retained "});
+    const richBlock = win.document.createElement("div");
+    richBlock.setAttribute("data-node-id", "block-RICH");
+    richBlock.setAttribute("data-type", "NodeParagraph");
+    richBlock.setAttribute("contenteditable", "true");
+    richBlock.setAttribute("spellcheck", "false");
+    richBlock.innerHTML = '<span data-type="text">前文</span>'
+        + '<span data-type="img" style="width: 345px;"><img data-src="assets/rich-inline.jpg" '
+        + 'src="assets/rich-inline.jpg" data-title="保留图注"><span class="protyle-action__title">保留图注</span></span>'
+        + '<span data-type="strong">后文</span>';
+    win.document.body.append(richBlock);
+    blockUpdates.length = 0;
+    attrSets.length = 0;
+    listeners.get("open-menu-image")?.({detail: {
+        protyle: {}, element: richBlock.querySelector('[data-type="img"]'),
+        menu: {addItem: () => {}, addSeparator: () => {}},
+    }});
+    mainMenuItems[mainMenuItems.length - 1]?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const richUpdate = blockUpdates[blockUpdates.length - 1];
+    const richAttrs = attrSets.find((entry) => entry.id === "block-RICH")?.attrs || {};
+    check("M4 行内换链保留图注、行内 IAL、正文和自定义块属性",
+        richUpdate?.data.includes('style="width: 345px;"') && richUpdate.data.includes("保留图注") &&
+        richUpdate.data.includes("前文") && richUpdate.data.includes("后文") &&
+        richUpdate.data.includes('data-src="assets/rich-inline-annot.png"') &&
+        richAttrs["custom-owner"] === "keep-me" && richAttrs.memo === " retained ",
+        richUpdate?.data || "missing");
+    check("M4 行内换链保留 Lute 识别正文所需的 contenteditable / spellcheck",
+        richUpdate?.data.includes('contenteditable="true"') && richUpdate.data.includes('spellcheck="false"'),
+        richUpdate?.data || "missing");
+    richBlock.remove();
+
+    // 13c) 列表项和表格单元格只提交最近的正文块，不重建外层结构
+    for (const kind of ["list", "table"]) {
+        const asset = `assets/${kind}-structure.jpg`;
+        const blockId = `block-${kind.toUpperCase()}-P`;
+        files.set(`data/${asset}`, `${kind.toUpperCase()}-JPG`);
+        const outer = win.document.createElement("div");
+        outer.setAttribute("data-node-id", `block-${kind.toUpperCase()}-OUTER`);
+        outer.setAttribute("data-type", kind === "list" ? "NodeListItem" : "NodeTable");
+        const cell = win.document.createElement("div");
+        if (kind === "table") cell.setAttribute("data-type", "NodeTableCell");
+        const paragraph = win.document.createElement("div");
+        paragraph.setAttribute("data-node-id", blockId);
+        paragraph.setAttribute("data-type", "NodeParagraph");
+        paragraph.innerHTML = `<span data-type="img"><img data-src="${asset}" src="${asset}"></span><span>${kind}正文</span>`;
+        cell.append(paragraph);
+        outer.append(cell);
+        win.document.body.append(outer);
+        blockUpdates.length = 0;
+        listeners.get("open-menu-image")?.({detail: {
+            protyle: {}, element: paragraph.querySelector('[data-type="img"]'),
+            menu: {addItem: () => {}, addSeparator: () => {}},
+        }});
+        mainMenuItems[mainMenuItems.length - 1]?.click();
+        await settle();
+        click('[data-action="save"]');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const update = blockUpdates[blockUpdates.length - 1];
+        check(`M4 ${kind} 结构只更新图片所在正文块`,
+            update?.id === blockId && update.data.includes(`${kind}正文`) &&
+            update.data.includes(`data-src="assets/${kind}-structure-annot.png"`) &&
+            win.document.body.contains(outer) && outer.contains(paragraph),
+            update ? `${update.id}: ${update.data}` : "missing");
+        outer.remove();
+    }
+
+    // 13d) 编辑期间原图片被替换：不得按旧序号误改另一张图
+    files.set("data/assets/changed-inline.jpg", "CHANGED-JPG");
+    const changedBlock = win.document.createElement("div");
+    changedBlock.setAttribute("data-node-id", "block-CHANGED");
+    changedBlock.setAttribute("data-type", "NodeParagraph");
+    changedBlock.innerHTML = '<span data-type="img"><img data-src="assets/changed-inline.jpg" src="assets/changed-inline.jpg"></span><span>保留正文</span>';
+    win.document.body.append(changedBlock);
+    blockUpdates.length = 0;
+    listeners.get("open-menu-image")?.({detail: {
+        protyle: {}, element: changedBlock.querySelector('[data-type="img"]'),
+        menu: {addItem: () => {}, addSeparator: () => {}},
+    }});
+    mainMenuItems[mainMenuItems.length - 1]?.click();
+    await settle();
+    const changedImg = changedBlock.querySelector("img");
+    changedImg.setAttribute("data-src", "assets/other.png");
+    changedImg.setAttribute("src", "assets/other.png");
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 目标图片已被替换时中止换链",
+        !!q(".annot-root") && blockUpdates.length === 0 &&
+        changedImg.getAttribute("data-src") === "assets/other.png",
+        `${blockUpdates.length} 次更新`);
     click('[data-action="close"]');
     await settle();
-}
+    changedBlock.remove();
 
-// ---------------------------------------------------------------- 里程碑五：体验收尾
+    // 14) 新图片落位失败：不换链、不删旧图、编辑器保持打开
+    files.set("data/assets/broken.jpg", "BROKEN-JPG");
+    renameFailures.set("data/assets/broken-annot.png", 1);
+    blockUpdates.length = 0;
+    cleanupRequests.length = 0;
+    openWith("assets/broken.jpg", "block-BROKEN")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 写入业务失败被识别，不换链不清理旧原图",
+        !!q(".annot-root") && blockUpdates.length === 0 && files.has("data/assets/broken.jpg") &&
+        !cleanupRequests.includes("assets/broken.jpg"), cleanupRequests.join(","));
+    click('[data-action="close"]');
+    await settle();
+
+    // 15) 属性读取失败：不得把读取失败当成空属性继续整段更新
+    files.set("data/assets/attrs.jpg", "ATTRS-JPG");
+    attrReadFailure = true;
+    blockUpdates.length = 0;
+    cleanupRequests.length = 0;
+    openWith("assets/attrs.jpg", "block-ATTRS")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    attrReadFailure = false;
+    check("M4 块属性读取失败会中止换链并清理未引用新图",
+        !!q(".annot-root") && blockUpdates.length === 0 && files.has("data/assets/attrs.jpg") &&
+        !files.has("data/assets/attrs-annot.png") && !cleanupRequests.includes("assets/attrs.jpg"),
+        cleanupRequests.join(","));
+    click('[data-action="close"]');
+    await settle();
+
+    // 16) updateBlock 失败：旧图保留，新图只在确认无引用时清理
+    files.set("data/assets/updatefail.jpg", "UPDATE-JPG");
+    updateBlockFailure = true;
+    blockUpdates.length = 0;
+    cleanupRequests.length = 0;
+    openWith("assets/updatefail.jpg", "block-UPDATE-FAIL")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    updateBlockFailure = false;
+    check("M4 换链失败保留旧图且清理新图，不假报保存完成",
+        !!q(".annot-root") && blockUpdates.length === 0 && files.has("data/assets/updatefail.jpg") &&
+        !files.has("data/assets/updatefail-annot.png") && !cleanupRequests.includes("assets/updatefail.jpg"),
+        cleanupRequests.join(","));
+    click('[data-action="close"]');
+    await settle();
+
+    // 17) 同路径正式写入失败：自动恢复保存前的原始字节
+    files.set("data/assets/rollback.png", PNG_BYTES);
+    putFailures.set("data/assets/rollback.png", 1);
+    openWith("assets/rollback.png", "block-ROLLBACK")?.click();
+    await settle();
+    click('[data-action="save"]');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    check("M4 同路径写入失败后恢复原图字节",
+        !!q(".annot-root") && files.get("data/assets/rollback.png").equals(PNG_BYTES),
+        `${files.get("data/assets/rollback.png")?.length} 字节`);
+    click('[data-action="close"]');
+    await settle();
+
+    // 18) 工程 chunk 损坏：允许查看成品，但保存被阻止，原文件不被覆盖
+    const damaged = Buffer.from(files.get("data/assets/demo.png"));
+    const damageAt = damaged.indexOf(Buffer.from("siyuan-plugin-annotate"));
+    damaged[damageAt + 30] ^= 0x40;
+    files.set("data/assets/damaged.png", damaged);
+    openWith("assets/damaged.png", "block-DAMAGED")?.click();
+    await settle();
+    const putsBeforeDamaged = putCalls.length;
+    click('[data-action="save"]');
+    await settle();
+    check("M4 损坏工程不会静默退化成空白工程再覆盖",
+        !!q(".annot-root") && putCalls.length === putsBeforeDamaged &&
+        files.get("data/assets/damaged.png").equals(damaged),
+        `${putCalls.length - putsBeforeDamaged} 次写入`);
+    click('[data-action="close"]');
+    await settle();
+
+    // 19) 轻量模式：JPG 另存 WebP/v2 并换链；切回标准模式后保留 WebP base，成品恢复 PNG/v1
+    files.set("data/assets/space-photo.jpg", "SPACE-PHOTO-JPG");
+    blockUpdates.length = 0;
+    openWith("assets/space-photo.jpg", "block-SPACE")?.click();
+    await settle();
+    const spaceMode = q('[data-role="save-mode-select"]');
+    spaceMode.value = "space";
+    spaceMode.dispatchEvent(new win.Event("change", {bubbles: true}));
+    click('[data-action="save"]');
+    for (let i = 0; i < 100 && q(".annot-root"); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let i = 0; i < 40 && files.has("data/assets/space-photo.jpg"); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const spaceAsset = "assets/space-photo-annot.webp";
+    const spacePacked = packedAt(spaceAsset);
+    check("M4 轻量模式输出真实 WebP/v2，并另存换链而不覆盖 JPG",
+        !q(".annot-root") && spacePacked?.version === 2 &&
+        files.get(`data/${spaceAsset}`)?.subarray(0, 4).toString() === "RIFF" &&
+        spacePacked.base.dataUrl.startsWith("data:image/webp;base64,") &&
+        files.has("data/assets/space-photo.jpg") === false &&
+        blockUpdates.some((item) => item.data.includes(spaceAsset)),
+        `${spacePacked?.version} / ${blockUpdates.length} 次换链`);
+
+    openWith(spaceAsset, "block-SPACE")?.click();
+    await settle();
+    check("M4 WebP/v2 工程可重新打开并恢复画布",
+        !!q(".annot-root") && q('[data-role="save-mode-select"]')?.value === "space" &&
+        q('[data-role="dimensions"]')?.textContent === "1200 × 800 px");
+    const qualityMode = q('[data-role="save-mode-select"]');
+    qualityMode.value = "quality";
+    qualityMode.dispatchEvent(new win.Event("change", {bubbles: true}));
+    click('[data-action="save"]');
+    for (let i = 0; i < 100 && q(".annot-root"); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let i = 0; i < 40 && files.has("data/assets/space-photo-annot.webp"); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const qualityPacked = packedAt("assets/space-photo-annot.png");
+    check("M4 切回标准模式恢复 PNG/v1，保留 WebP base 不二次转换",
+        !q(".annot-root") && qualityPacked?.version === 1 &&
+        qualityPacked.base.dataUrl === spacePacked.base.dataUrl &&
+        !files.has(`data/${spaceAsset}`),
+        `${qualityPacked?.version} / WebP base=${qualityPacked?.base?.dataUrl?.startsWith("data:image/webp")}`);
+
+}
 if (process.argv[3] === "--m5") {
     Object.defineProperty(globalThis, "localStorage", {value: win.localStorage, configurable: true});
     const q = (s) => win.document.querySelector(s);
@@ -1996,7 +2559,8 @@ if (process.argv[3] === "--m5") {
     themeSelect.value = "dark";
     themeSelect.dispatchEvent(new win.Event("change", {bubbles: true}));
     check("M5 强制深色生效", root()?.getAttribute("data-annot-theme") === "dark");
-    check("M5 主题偏好已持久化", win.localStorage.getItem("siyuan-plugin-annotate:theme") === "dark");
+    await waitStore();
+    check("M5 主题偏好已持久化", stored("siyuan-plugin-annotate:theme") === "dark");
     themeSelect.value = "follow";
     themeSelect.dispatchEvent(new win.Event("change", {bubbles: true}));
     check("M5 切回跟随思源", root()?.getAttribute("data-annot-theme") === "light");
@@ -2070,8 +2634,8 @@ if (process.argv[3] === "--m5") {
         await settle();
         const names = () => Array.from(win.document.querySelectorAll('[data-role="handles"] [data-handle]'))
             .map((el) => el.getAttribute("data-handle"));
-        check("M5 画好的矩形带「移动」抓手，不用先切回选择工具",
-            names().includes("move"), names().join(","));
+        check("M5 画好的矩形可直接拖本体移动，不再渲染移动抓手",
+            names().includes("resize:nw") && !names().includes("move"), names().join(","));
 
         const box = () => {
             const r = Array.from(layer().querySelectorAll("rect.annot-shape")).pop();
@@ -2144,8 +2708,9 @@ if (process.argv[3] === "--m5") {
     q('[data-role="attr-pop"] [data-preset="fillColor"][data-value="#10B981"]')
         ?.dispatchEvent(new win.MouseEvent("click", {bubbles: true}));
     click('[data-action="preset-apply"]');
-    const savedCurrent = JSON.parse(win.localStorage.getItem("siyuan-plugin-annotate:current") || "null");
-    check("M5 点选颜色/线宽/字号/填充后立刻写进本地存储（填充色跟随描边色）",
+    await waitStore();
+    const savedCurrent = JSON.parse(stored("siyuan-plugin-annotate:current") || "null");
+    check("M5 点选颜色/线宽/字号/填充后写入插件存储（填充色跟随描边色）",
         savedCurrent?.color === "#8B5CF6" && savedCurrent?.lineWidth === 8 &&
         savedCurrent?.fontSize === 42 && Math.abs((savedCurrent?.fillOpacity ?? 0) - 0.5) < 0.001 &&
         String(savedCurrent?.fillColor || "").toUpperCase() === "#8B5CF6",
@@ -2175,112 +2740,11 @@ if (process.argv[3] === "--m5") {
     plugin.onunload();
     check("M5 禁用插件后无残留界面", !win.document.querySelector('[data-annot-plugin-root]'));
     check("M5 禁用后注销事件", !listeners.has("open-menu-image"));
-    plugin.onload();
+    await plugin.onload();
     check("M5 重新启用后恢复注册", listeners.has("open-menu-image"));
     plugin.uninstall();
     check("M5 卸载清理本地主题偏好", win.localStorage.getItem("siyuan-plugin-annotate:theme") === null);
     check("M5 卸载后无残留界面", !win.document.querySelector('[data-annot-plugin-root]'));
-}
-
-// ---------------------------------------------------------------- 文档内标注预览（保存后在正文图片上直接显示）
-if (process.argv[3] === "--doc") {
-    const INDEX = "data/storage/petal/siyuan-plugin-annotate/index.json";
-    const SIDECAR = "data/assets/demo.png.annot.json";
-    const arrow = {
-        id: "obj-arrow-1", type: "arrow",
-        geometry: {start: {x: 40, y: 40}, end: {x: 300, y: 200}, control: null},
-        style: {color: "#EF4444", lineWidth: 4, opacity: 1},
-        meta: {label: "箭头", createdAt: 1, updatedAt: 1},
-    };
-    const rect = {
-        id: "obj-rect-1", type: "rect",
-        geometry: {x: 100, y: 100, width: 180, height: 120},
-        style: {color: "#10B981", lineWidth: 4, opacity: 1, fillMode: "none"},
-        meta: {label: "矩形", createdAt: 1, updatedAt: 1},
-    };
-    const scene = (objects) => ({
-        version: 1, blockId: "block-A", assetPath: "assets/demo.png",
-        imageWidth: 1200, imageHeight: 800, objects,
-        viewport: {zoom: 1, panX: 0, panY: 0}, updatedAt: 1,
-    });
-    const files = new Map([
-        [INDEX, JSON.stringify({"block-A": SIDECAR})],
-        [SIDECAR, JSON.stringify(scene([arrow]))],
-    ]);
-    globalThis.fetch = async (url, options = {}) => {
-        if (String(url) === "/api/file/getFile") {
-            const {path: filePath} = JSON.parse(options.body);
-            const data = files.get(filePath);
-            return new Response(data ?? "missing", {status: data === undefined ? 404 : 200});
-        }
-        return new Response("{}", {status: 200});
-    };
-    const settleDoc = (ms = 260) => new Promise((resolve) => setTimeout(resolve, ms));
-
-    // 模拟思源正文中的图片块（结构依据 app/src/asset/renderAssets.ts:79）
-    const doc = win.document.createElement("div");
-    doc.className = "protyle-wysiwyg";
-    doc.innerHTML = `<div data-node-id="block-A" data-type="NodeParagraph">
-        <span contenteditable="false" data-type="img" class="img"><span> </span>
-        <span><img src="assets/demo.png" data-src="assets/demo.png" style="width:600px;height:400px"></span>
-        <span> </span></span></div>`;
-    win.document.body.append(doc);
-    await settleDoc();
-
-    const overlay = () => win.document.querySelector(".annot-doc-overlay");
-    const docImg = () => win.document.querySelector('.protyle-wysiwyg img[data-src="assets/demo.png"]');
-    check("DOC 正文图片上出现标注预览层", !!overlay());
-    check("DOC 预览层含已保存的标注对象", (overlay()?.querySelectorAll("[data-object-id]").length ?? 0) === 1);
-    check("DOC 预览层只读、不拦截鼠标", overlay()?.style.pointerEvents === "none");
-    check("DOC 原图的 data-src 未被改动", docImg()?.getAttribute("data-src") === "assets/demo.png");
-    check("DOC 笔记里没有插入新的图片块", win.document.querySelectorAll(".protyle-wysiwyg img").length === 1);
-
-    // 模拟再次保存（对象变多）→ 预览应自动刷新
-    files.set(SIDECAR, JSON.stringify(scene([arrow, rect])));
-    win.dispatchEvent(new win.CustomEvent("siyuan-plugin-annotate:saved", {
-        detail: {blockId: "block-A", assetPath: "assets/demo.png"},
-    }));
-    await settleDoc();
-    check("DOC 保存后正文预览自动刷新", (overlay()?.querySelectorAll("[data-object-id]").length ?? 0) === 2,
-        `${overlay()?.querySelectorAll("[data-object-id]").length ?? 0} 个`);
-
-    // 翻转过的画布：标注位置要镜像回原画面，但文字必须正着显示（不能是反字）
-    const mirrored = {
-        version: 2, blockId: "block-A", assetPath: "assets/demo.png",
-        imageWidth: 1200, imageHeight: 800,
-        canvas: {
-            width: 1200, height: 800, naturalWidth: 1200, naturalHeight: 800,
-            matrix: {a: -1, b: 0, c: 0, d: 1, e: 1200, f: 0},
-        },
-        objects: [arrow, {
-            id: "obj-text-1", type: "text",
-            geometry: {x: 100, y: 100, text: "翻转后的文字", fontSize: 28},
-            style: {
-                color: "#EF4444", lineWidth: 4, opacity: 1, fontSize: 28,
-                textStrokeEnabled: true, textStrokeColor: "#FFFFFF", textStrokeWidth: 2,
-            },
-            meta: {label: "文字", createdAt: 1, updatedAt: 1},
-        }],
-        viewport: {zoom: 1, panX: 0, panY: 0}, updatedAt: 2,
-    };
-    files.set(SIDECAR, JSON.stringify(mirrored));
-    win.dispatchEvent(new win.CustomEvent("siyuan-plugin-annotate:saved", {
-        detail: {blockId: "block-A", assetPath: "assets/demo.png"},
-    }));
-    await settleDoc();
-    const mirrorGroup = overlay()?.querySelector("g[transform]");
-    check("DOC 翻转过的画布用镜像矩阵贴回原画面",
-        /matrix\(-1/.test(mirrorGroup?.getAttribute("transform") || ""),
-        String(mirrorGroup?.getAttribute("transform")));
-    const mirrorText = Array.from(overlay()?.querySelectorAll("text") ?? [])
-        .find((el) => el.textContent === "翻转后的文字");
-    check("DOC 翻转后文字不跟着镜像（不出反字）",
-        !!mirrorText && mirrorText.closest("g[transform]") === null);
-
-    check("DOC 宿主元素没有被写入内联样式", !docImg()?.parentElement?.hasAttribute("style"));
-    check("DOC 图片没有被写入插件标记", !docImg()?.hasAttribute("data-annot-preview"));
-    plugin.onunload();
-    check("DOC 禁用插件后预览层被清除", !win.document.querySelector(".annot-doc-overlay"));
 }
 
 // ---------------------------------------------------------------- v0.6.0 界面重做与样式预设
@@ -2319,10 +2783,11 @@ if (process.argv[3] === "--ui") {
         !!q(".annot-titlebar__name + .annot-history [data-action='undo']") &&
         !!q(".annot-titlebar__name + .annot-history [data-action='redo']"));
     const rightItems = Array.from(win.document.querySelectorAll(
-        ".annot-titlebar > [data-action], .annot-titlebar > [data-role='theme-select']",
-    )).map((el) => el.getAttribute("data-action") || "theme");
-    check("UI 标题栏右侧顺序为 颜色/取消/保存/全屏（导出按钮已移除）",
-        rightItems.join(",") === "theme,close,save,fullscreen", rightItems.join(","));
+        ".annot-titlebar > [data-action], .annot-titlebar > .annot-select-shell [data-role='theme-select'], " +
+        ".annot-titlebar > .annot-select-shell [data-role='save-mode-select']",
+    )).map((el) => el.getAttribute("data-action") || el.getAttribute("data-role"));
+    check("UI 标题栏右侧顺序为 颜色/保存模式/自动清理/取消/保存/全屏",
+        rightItems.join(",") === "theme-select,save-mode-select,auto-cleanup,close,save,fullscreen", rightItems.join(","));
     check("UI 右侧两个文字按钮改成「取消」在左、「保存」在右",
         (q('[data-action="close"]')?.textContent || "").trim() === "取消" &&
         (q('[data-action="save"]')?.textContent || "").trim() === "保存" &&
@@ -2470,7 +2935,7 @@ if (process.argv[3] === "--ui") {
     const pop = () => q('[data-role="attr-pop"]');
     const slotBtn = (role, index) => q(`[data-role="${role}"] [data-index="${index}"]`);
     const presetsNow = () => {
-        try { return JSON.parse(win.localStorage.getItem("siyuan-plugin-annotate:presets") || "{}"); }
+        try { return JSON.parse(stored("siyuan-plugin-annotate:presets") || "{}"); }
         catch { return {}; }
     };
     const headText = () => (pop()?.querySelector(".annot-attr-panel__head")?.textContent || "").trim();
@@ -2510,6 +2975,7 @@ if (process.argv[3] === "--ui") {
     check("UI 改第 1 个圆点：只有它变色，其他 4 个没动",
         colorsAfter[0] === "#123456" && colorsAfter.slice(1).join() === colorsBefore.slice(1).join(),
         colorsAfter.join(","));
+    await waitStore();
     check("UI 新颜色写进了预设（下次打开还在）", (presetsNow().colors || [])[0] === "#123456");
 
     // 线宽：点第 2 档，滑块只改第 2 档
@@ -2529,6 +2995,7 @@ if (process.argv[3] === "--ui") {
     fire(wNum, "change");
     await settleUI();
     check("UI 输入 20 后滑块同步", (pop()?.querySelector('[data-range="lineWidth"]')?.value) === "20");
+    await waitStore();
     check("UI 只改第 2 档线宽，其他三档没动",
         (presetsNow().lineWidths || []).join(",") === "2,20,8,14",
         (presetsNow().lineWidths || []).join(","));
@@ -2547,6 +3014,7 @@ if (process.argv[3] === "--ui") {
     fire(gapInput, "input");
     fire(gapInput, "change");
     await settleUI();
+    await waitStore();
     const gaps = presetsNow().dashGaps || {};
     check("UI 只有虚线间距变成 14，其他线型没动",
         gaps.dashed === 14 && gaps.solid === 6 && gaps.dotted === 6 && gaps.dashdot === 6,
@@ -2569,6 +3037,7 @@ if (process.argv[3] === "--ui") {
     fire(fillNum, "input");
     fire(fillNum, "change");
     await settleUI();
+    await waitStore();
     const opacities = presetsNow().fillOpacities || [];
     check("UI 只改第 3 档填充（变 70%），其他三档没动",
         Math.abs(opacities[2] - 0.7) < 1e-6 && opacities[0] === 0 && Math.abs(opacities[1] - 0.15) < 1e-6,
@@ -2592,6 +3061,7 @@ if (process.argv[3] === "--ui") {
     fire(fontNum, "input");
     fire(fontNum, "change");
     await settleUI();
+    await waitStore();
     check("UI 只改第 1 档字号（变 52），其他三档没动",
         (presetsNow().fontSizes || []).join(",") === "52,28,42,64",
         (presetsNow().fontSizes || []).join(","));
@@ -2628,10 +3098,12 @@ if (process.argv[3] === "--ui") {
     fire(cancelNum, "input");
     fire(cancelNum, "change");
     await settleUI();
+    await waitStore();
     check("UI 编辑期间档位数值确实变了", (presetsNow().lineWidths || [])[0] === 30,
         (presetsNow().lineWidths || []).join(","));
     click('[data-action="preset-cancel"]');
     await settleUI();
+    await waitStore();
     check("UI 点取消：第 1 档线宽回到 2px，齿轮回来",
         (presetsNow().lineWidths || []).join(",") === "2,20,8,14" && !!q('[data-action="settings"]'),
         (presetsNow().lineWidths || []).join(","));
@@ -2641,6 +3113,7 @@ if (process.argv[3] === "--ui") {
     await settleUI();
     click('[data-action="preset-reset"]');
     await settleUI();
+    await waitStore();
     const reset = presetsNow();
     check("UI 点恢复默认：五组档位回到 5 色 / 2·4·8·14 / 0·15·50·85 / 18·28·42·64 / 间距 6",
         (reset.colors || []).length === 5 && (reset.colors || [])[0] === "#EF4444" &&
@@ -2820,8 +3293,8 @@ if (process.argv[3] === "--ui") {
             linePath()?.getAttribute("stroke-linejoin") === "miter",
             String(linePath()?.getAttribute("stroke-linecap")));
         check("UI 悬浮条提示也跟着变成「方头收口」",
-            (lineBar()?.textContent || "").includes("方头收口"),
-            String(lineBar()?.textContent));
+            (roundToggle()?.getAttribute("title") || "").includes("方头收口"),
+            String(roundToggle()?.getAttribute("title")));
         ptr("pointerdown", {x: 560, y: 700});
         ptr("pointermove", {x: 640, y: 720});
         ptr("pointerup", {x: 720, y: 740});
@@ -2868,7 +3341,11 @@ if (process.argv[3] === "--ui") {
         check("UI 保存到预设后出现一个色点",
             q('[data-role="color-presets"]')?.querySelectorAll('[data-role="color-preset"]').length === 1,
             String(q('[data-role="color-presets"]')?.querySelectorAll('[data-role="color-preset"]').length));
-        const savedColors = () => JSON.parse(win.localStorage.getItem("siyuan-plugin-annotate:colors") || "{}");
+        const savedColors = () => JSON.parse(
+            plugin.data?.data?.["siyuan-plugin-annotate:colors"]
+            || win.localStorage.getItem("siyuan-plugin-annotate:colors") || "{}",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 350));
         check("UI 颜色预设写进本地存储",
             String(savedColors().custom) === "#123456" && String(savedColors().saved) === "#123456",
             JSON.stringify(savedColors()));
@@ -2910,11 +3387,11 @@ if (process.argv[3] === "--ui") {
         pointer(q('[data-role="color-presets"]'), "pointerup", 50);
         await settleUI();
         const orderNow = chipsNow().map((chip) => chip.getAttribute("data-value"));
-        check("UI 拖动色点可以排序",
-            orderNow.join(",") === "#ABCDEF,#123456,#0F766E" ||
-            orderNow.join(",") === "#ABCDEF,#0F766E,#123456",
+        check("UI 拖动色点不改变顺序（拖动排序已移除）",
+            orderNow.join(",") === "#123456,#ABCDEF,#0F766E",
             orderNow.join(","));
-        check("UI 拖动后的顺序也写进了本地存储",
+        await waitStore();
+        check("UI 色点顺序仍按保存顺序写入插件存储",
             String(savedColors().saved) === orderNow.join(","),
             JSON.stringify(savedColors()));
 
@@ -2923,6 +3400,7 @@ if (process.argv[3] === "--ui") {
         click('[data-role="color-preset"] [data-action="color-preset-remove"]');
         await settleUI();
         check("UI 预设色点可以删除", chipCount() === beforeRemove - 1, `${beforeRemove} → ${chipCount()}`);
+        await new Promise((resolve) => setTimeout(resolve, 350));
         check("UI 删除后的列表也写进本地存储",
             savedColors().saved.length === beforeRemove - 1,
             JSON.stringify(savedColors()));
@@ -2953,8 +3431,8 @@ if (process.argv[3] === "--ui") {
             `子元素 ${bar()?.children.length} 个`);
         click('button[data-tool="mosaic"]');
         await settleUI();
-        check("UI 切到马赛克后分割线出现，右边跟着参数",
-            bar()?.querySelectorAll(".annot-context__sep").length === 1 &&
+        check("UI 切到马赛克后工具名与参数各有一条分割线",
+            bar()?.querySelectorAll(".annot-context__sep").length === 2 &&
             !!bar()?.querySelector('[data-ctx="blockSize"]'));
         click('[data-tool="select"]');
         await settleUI();
@@ -3016,8 +3494,8 @@ if (process.argv[3] === "--ui") {
             click(`[data-action="number-format-pick"][data-value="${value}"]`);
             await settleUI();
         };
-        check("UI 序号工具有参数，分割线也回来了",
-            bar()?.querySelectorAll(".annot-context__sep").length === 1);
+        check("UI 序号工具有参数，工具名与参数各有分割线",
+            bar()?.querySelectorAll(".annot-context__sep").length === 2);
         check("UI 选中序号工具后：编号格式下拉 5 项 + 端点样式 5 项 + 末尾的圆线开关",
             formatItems().length === 5 && styleItems().length === 5 &&
             !!bar()?.querySelector('.annot-context__toggle[data-action="number-round-toggle"]'),
@@ -3789,6 +4267,25 @@ if (process.argv[3] === "--ui") {
         check("UI 还原后图标换回四角向外", fsBtn()?.querySelectorAll("svg path").length === 9);
     }
 
+    const modeSelect = q('[data-role="save-mode-select"]');
+    modeSelect.value = "space";
+    fire(modeSelect, "change");
+    for (let i = 0; i < 40 && plugin.data?.data?.["siyuan-plugin-annotate:save-mode"] !== "space"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    check("UI 轻量模式选择会通过现有配置机制持久化",
+        plugin.data?.data?.["siyuan-plugin-annotate:save-mode"] === "space",
+        JSON.stringify(plugin.data?.data || null));
+    click('[data-action="close"]');
+    await settleUI();
+    openUI();
+    await settleUI();
+    check("UI 重新打开编辑器时回显轻量模式",
+        q('[data-role="save-mode-select"]')?.value === "space",
+        String(q('[data-role="save-mode-select"]')?.value));
+    const restoredMode = q('[data-role="save-mode-select"]');
+    restoredMode.value = "quality";
+    fire(restoredMode, "change");
     click('[data-action="close"]');
     await settleUI();
 }
@@ -4501,7 +4998,7 @@ if (process.argv[3] === "--m6") {
             const path = form.get("path");
             rtPuts.push(path);
             rtFiles.set(path, Buffer.from(await form.get("file").arrayBuffer()));
-            return new Response("{}", {status: 200});
+            return new Response(JSON.stringify({code: 0, msg: "", data: null}), {status: 200});
         }
         if (endpoint === "/upload") {
             const file = options.body.get("file[]");
@@ -4674,18 +5171,19 @@ if (process.argv[3] === "--m7") {
     ptr("pointerdown", {x: 100, y: 120});
     const area = q(".annot-text-editor");
     check("M7 文字输入框没有任何占位提示", !!area && !area.getAttribute("placeholder"));
-    // 空文字时输入框宽度＝两个半字高（文字包围盒最小宽度 2 字 + 半字余量）
-    const emptyWidth = 2.5 * Number.parseFloat(area?.style.fontSize || "0");
+    // 空文字时输入框至少两字宽，再按实测文字宽加 20% 余量，最多到画布右边
+    const m7FontSize = Number.parseFloat(area?.style.fontSize || "0");
+    const m7Width = Number.parseFloat(area?.style.width || "0");
     const wrapLimit = (1200 - 100 - 8) * readViewport().zoom;
     check("M7 输入框宽度贴着文字、且不超过画布右边",
-        Math.abs(Number.parseFloat(area?.style.width || "0") - emptyWidth) < 0.6 &&
-        Number.parseFloat(area?.style.width || "0") <= wrapLimit + 0.6,
-        `${area?.style.width} 期望 ${emptyWidth.toFixed(1)}px，上限 ${wrapLimit.toFixed(1)}px`);
+        m7Width >= m7FontSize * 2 - 0.6 && m7Width <= wrapLimit + 0.6,
+        `${area?.style.width} 字号 ${m7FontSize.toFixed(1)}px，上限 ${wrapLimit.toFixed(1)}px`);
     check("M7 输入框允许自动换行（不再是单行锁定）", area?.wrap === "soft", String(area?.wrap));
-    check("M7 打出来的字就是对象颜色 + 白影（过程中不反色）",
-        (area?.style.color || "").includes("239") && (area?.style.textShadow || "").length > 0 &&
+    check("M7 打字时用对象颜色 + 白色描边，过程中不反色",
+        (area?.style.color || "").includes("239") &&
+        (css.includes("-webkit-text-stroke") || (area?.style.paintOrder || "") === "stroke fill") &&
         !area?.style.mixBlendMode,
-        `color=${area?.style.color} shadow=${String(area?.style.textShadow).slice(0, 20)}`);
+        `color=${area?.style.color} paint-order=${area?.style.paintOrder}`);
     check("M7 输入框细框是单独一层（只让边框反色，文字不受影响）",
         !!q(".annot-text-frame") && !area?.style.outline, String(q(".annot-text-frame")?.className));
 
@@ -4887,6 +5385,61 @@ if (process.argv[3] === "--m8") {
     check("M8 顶部保存按钮用短文案「完成」",
         (q('.annot-mobile-top [data-action="save"]')?.textContent || "").trim() === "保存",
         String(q('.annot-mobile-top [data-action="save"]')?.textContent));
+
+    const saveModeToggle = '[data-action="mobile-save-pop"]';
+    const savePop = () => q('[data-role="mobile-save-pop"]');
+    check("M8 移动端只保留一个标准 / 轻量模式按钮",
+        (q(saveModeToggle)?.textContent || "") === "标准" &&
+        !q(".annot-mobile-top .annot-save-mode-select") &&
+        !q(".annot-mobile-top__auto-cleanup"),
+        String(q(saveModeToggle)?.textContent));
+    click(saveModeToggle);
+    check("M8 模式气泡包含完整双模式、分隔线与自动清理开关",
+        !!savePop() && savePop()?.querySelectorAll('[data-action="mobile-save-mode"]').length === 2 &&
+        savePop()?.querySelector('[data-value="quality"]')?.textContent === "标准模式（PNG）" &&
+        savePop()?.querySelector('[data-value="space"]')?.textContent === "轻量模式（WebP）" &&
+        !!savePop()?.querySelector(".annot-mobile-pop__hr") &&
+        savePop()?.querySelector('[data-action="auto-cleanup"]')?.getAttribute("aria-pressed") === "true",
+        String(savePop()?.textContent));
+    click('[data-role="mobile-save-pop"] [data-action="auto-cleanup"]');
+    check("M8 清理开关在气泡内切换且气泡保持展开",
+        !!savePop() && savePop()?.querySelector('[data-action="auto-cleanup"]')?.getAttribute("aria-pressed") === "false" &&
+        savePop()?.querySelector('[data-action="auto-cleanup"]')?.textContent?.includes("关闭") === true,
+        String(savePop()?.textContent));
+    click('[data-role="mobile-save-pop"] [data-action="mobile-save-mode"][data-value="space"]');
+    await tick();
+    check("M8 点轻量模式后收起并回显短名称",
+        !savePop() && (q(saveModeToggle)?.textContent || "") === "轻量" &&
+        q(saveModeToggle)?.getAttribute("aria-expanded") === "false" &&
+        q('[data-role="save-mode-select"]')?.value === "space",
+        String(q(saveModeToggle)?.textContent));
+    click(saveModeToggle);
+    check("M8 重开气泡保留模式与清理状态",
+        savePop()?.querySelector('[data-value="space"]')?.getAttribute("aria-pressed") === "true" &&
+        savePop()?.querySelector('[data-action="auto-cleanup"]')?.getAttribute("aria-pressed") === "false",
+        String(savePop()?.textContent));
+    click('[data-role="mobile-save-pop"] [data-action="auto-cleanup"]');
+    click('[data-role="mobile-save-pop"] [data-action="mobile-save-mode"][data-value="quality"]');
+    await tick();
+    click(saveModeToggle);
+    click(".annot-mobile-top__spacer");
+    await tick();
+    check("M8 点击气泡外部可收起且不影响模式", !savePop() &&
+        q('[data-role="save-mode-select"]')?.value === "quality",
+        String(q(saveModeToggle)?.textContent));
+
+    win.__rootWidth = 320;
+    win.dispatchEvent(new win.Event("resize"));
+    click(saveModeToggle);
+    check("M8 320px 窄屏下气泡宽度受限且不越界",
+        parseFloat(savePop()?.style.maxWidth || "0") === 300 &&
+        parseFloat(savePop()?.style.top || "0") > 0 &&
+        css.includes(".annot-save-pop__cleanup"),
+        `${savePop()?.style.maxWidth} / top=${savePop()?.style.top}`);
+    click(saveModeToggle);
+    win.__rootWidth = 390;
+    win.dispatchEvent(new win.Event("resize"));
+
     const dialogEl = q(".annot-dialog");
     const dialogHeight = dialogEl?.style.height || "";
     check("M8 移动端对话框按整屏尺寸打开、四角强制为直角",
@@ -5297,6 +5850,64 @@ if (process.argv[3] === "--m8") {
         check("M8 抬起「按住」那根后约束解除：这一笔继续，但不强制 1:1",
             countObjects() === beforeRelease + 1 && !!freed && Math.abs(freed.w - freed.h) > 3,
             freed ? `${freed.w} × ${freed.h}` : "没有矩形");
+
+        // (d) 第一指已经在画，再加入第二指：保留原草稿，静止指抖动不能抢走绘图指针
+        click('.annot-mobile-rail button[data-tool="rect"]');
+        await tick();
+        const beforeMovingFirst = countObjects();
+        svgEl2.dispatchEvent(pe("pointerdown", 110, 520, 97));
+        svgEl2.dispatchEvent(pe("pointermove", 220, 560, 97));
+        svgEl2.dispatchEvent(pe("pointermove", 240, 570, 97));
+        svgEl2.dispatchEvent(pe("pointerdown", 440, 400, 98));
+        svgEl2.dispatchEvent(pe("pointermove", 300, 600, 97));
+        svgEl2.dispatchEvent(pe("pointermove", 360, 640, 97));
+        const beforeHoldJitter = ratio();
+        svgEl2.dispatchEvent(pe("pointermove", 442, 401, 98));
+        const afterHoldJitter = ratio();
+        check("M8 第一指先滑动再加第二指：原草稿继续约束绘制，静止指抖动不改变图形",
+            !!beforeHoldJitter && !!afterHoldJitter &&
+            Math.abs(beforeHoldJitter.w - beforeHoldJitter.h) < 1.5 &&
+            Math.abs(afterHoldJitter.w - beforeHoldJitter.w) < 0.01 &&
+            Math.abs(afterHoldJitter.h - beforeHoldJitter.h) < 0.01,
+            `${JSON.stringify(beforeHoldJitter)} → ${JSON.stringify(afterHoldJitter)}`);
+        svgEl2.dispatchEvent(pe("pointerup", 442, 401, 98));
+        svgEl2.dispatchEvent(pe("pointermove", 460, 600, 97));
+        svgEl2.dispatchEvent(pe("pointerup", 460, 600, 97));
+        const movingFirstFreed = ratio();
+        check("M8 第一指先滑动时抬起后加入的手指：草稿保留并转为自由绘制",
+            countObjects() === beforeMovingFirst + 1 && !!movingFirstFreed &&
+            Math.abs(movingFirstFreed.w - movingFirstFreed.h) > 3,
+            movingFirstFreed ? `${movingFirstFreed.w} × ${movingFirstFreed.h}` : "没有矩形");
+
+        // (e) 同样的加入顺序，改为先抬绘图指：应立即提交，剩下那根抬起不能再改图形
+        const beforeDriveRelease = countObjects();
+        svgEl2.dispatchEvent(pe("pointerdown", 600, 180, 99));
+        svgEl2.dispatchEvent(pe("pointermove", 650, 220, 99));
+        svgEl2.dispatchEvent(pe("pointermove", 660, 230, 99));
+        svgEl2.dispatchEvent(pe("pointerdown", 850, 160, 100));
+        svgEl2.dispatchEvent(pe("pointermove", 700, 260, 99));
+        svgEl2.dispatchEvent(pe("pointermove", 760, 300, 99));
+        svgEl2.dispatchEvent(pe("pointerup", 760, 300, 99));
+        const driveReleased = ratio();
+        svgEl2.dispatchEvent(pe("pointerup", 850, 160, 100));
+        check("M8 第一指先滑动时抬起绘图指：图形按最后位置提交且不消失",
+            countObjects() === beforeDriveRelease + 1 && !!driveReleased &&
+            Math.abs(driveReleased.w - driveReleased.h) < 1.5 &&
+            JSON.stringify(ratio()) === JSON.stringify(driveReleased),
+            driveReleased ? `${driveReleased.w} × ${driveReleased.h}` : "没有矩形");
+
+        // (f) 第二指加入后尚未开始约束就抬起原绘图指：不能用剩余手指的位置提交旧草稿
+        const beforePendingRelease = countObjects();
+        svgEl2.dispatchEvent(pe("pointerdown", 600, 380, 101));
+        svgEl2.dispatchEvent(pe("pointermove", 660, 420, 101));
+        svgEl2.dispatchEvent(pe("pointerdown", 850, 380, 102));
+        svgEl2.dispatchEvent(pe("pointerup", 660, 420, 101));
+        const pendingReleased = ratio();
+        svgEl2.dispatchEvent(pe("pointerup", 850, 380, 102));
+        check("M8 双指待定时抬起原绘图指：按原指针位置提交，剩余手指不造成跳变",
+            countObjects() === beforePendingRelease + 1 && !!pendingReleased &&
+            JSON.stringify(ratio()) === JSON.stringify(pendingReleased),
+            pendingReleased ? `${pendingReleased.w} × ${pendingReleased.h}` : "没有矩形");
     }
 
     // 4.9) 移动端手柄：同样带「移动」抓手（v0.26.1）
@@ -5980,10 +6591,11 @@ if (process.argv[3] === "--quick") {
     check("快捷入口：按钮排在原生按钮组最左边",
         icons?.firstElementChild === button,
         String(icons?.firstElementChild?.className));
-    check("快捷入口：圆角接力（我们 --first，原生从 --only 变 --last）",
+    check("快捷入口：不改写原生 --only / --last，临时圆角交给插件 CSS",
         !!button?.classList.contains("protyle-icon--first") &&
-        !!icons?.querySelector(".protyle-icon--last") &&
-        !icons?.querySelector(".protyle-icon--only"),
+        !!icons?.querySelector(".protyle-icon--only") &&
+        !icons?.querySelector(".protyle-icon--last") &&
+        css.includes(".annot-quick-entry ~ .protyle-icon--only"),
         String(icons?.innerHTML || "").slice(0, 70));
     check("快捷入口：图标用 currentColor，没有写死颜色",
         !!button?.querySelector('svg path[fill="currentColor"]') &&
@@ -5999,16 +6611,61 @@ if (process.argv[3] === "--quick") {
         new win.MouseEvent("click", {bubbles: true, cancelable: true}));
     await new Promise((resolve) => setTimeout(resolve, 80));
 
-    // 卸载后按钮要摘干净，原生圆角也要还原
+    // 模拟思源在快捷入口注入之后才生成原生动作（imageActions.ts 的真实插入顺序）。
+    const updateNativeCorners = () => {
+        const items = Array.from(icons.querySelectorAll(".protyle-icon"));
+        items.forEach((el) => el.classList.remove("protyle-icon--first", "protyle-icon--last", "protyle-icon--only"));
+        if (items.length === 1) items[0].classList.add("protyle-icon--only");
+        else if (items.length > 1) {
+            items[0].classList.add("protyle-icon--first");
+            items[items.length - 1].classList.add("protyle-icon--last");
+        }
+    };
+    const copy = win.document.createElement("span");
+    copy.className = "protyle-icon protyle-icon--first protyle-action__copy-image";
+    icons.querySelector(".protyle-icon--only")?.classList.replace("protyle-icon--only", "protyle-icon--last");
+    icons.insertBefore(copy, icons.querySelector(".protyle-icon--last"));
+    updateNativeCorners();
+    check("快捷入口：Windows 复制为 PNG 后生成时仍能插入并显示",
+        !!icons.querySelector(".protyle-action__copy-image") &&
+        icons.children.length === 3 && icons.firstElementChild === button &&
+        icons.lastElementChild?.classList.contains("protyle-icon--last"),
+        String(icons.innerHTML));
+
+    const ocr = win.document.createElement("span");
+    ocr.className = "protyle-icon protyle-icon--first protyle-action__ocr";
+    icons.querySelector(".protyle-icon--only")?.classList.replace("protyle-icon--only", "protyle-icon--last");
+    icons.prepend(ocr);
+    updateNativeCorners();
+    check("快捷入口：macOS / Linux 的 OCR 与复制按钮也都保留",
+        !!icons.querySelector(".protyle-action__ocr") &&
+        !!icons.querySelector(".protyle-action__copy-image") &&
+        !!button && icons.querySelectorAll(".protyle-icon").length === 4,
+        String(icons.innerHTML));
+
+    // 卸载后按钮要摘干净，原生动作及圆角保持思源自己的状态
     plugin.onunload();
     await new Promise((resolve) => setTimeout(resolve, 60));
     const iconsAfter = q('.img[data-type="img"] .protyle-icons');
-    check("快捷入口：卸载后按钮移除、原生按钮恢复 --only",
+    check("快捷入口：卸载后只移除插件按钮，全部原生动作保持原样",
         !q(".annot-quick-entry") &&
-        !!iconsAfter?.querySelector(".protyle-icon--only") &&
-        !iconsAfter?.querySelector(".protyle-icon--last"),
-        String(iconsAfter?.innerHTML || "").slice(0, 60));
-    plugin.onload();
+        !!iconsAfter?.querySelector(".protyle-action__ocr") &&
+        !!iconsAfter?.querySelector(".protyle-action__copy-image") &&
+        !!iconsAfter?.querySelector(".protyle-icon--first") &&
+        !!iconsAfter?.querySelector(".protyle-icon--last") &&
+        iconsAfter?.querySelectorAll(".protyle-icon").length === 3,
+        String(iconsAfter?.innerHTML || "").slice(0, 100));
+    await plugin.onload();
+    await tick();
+    hoverImage();
+    check("快捷入口：原生 OCR / 复制按钮已存在时再注入也全部保留",
+        win.document.querySelectorAll(".annot-quick-entry").length === 1 &&
+        !!icons.querySelector(".protyle-action__ocr") &&
+        !!icons.querySelector(".protyle-action__copy-image") &&
+        icons.querySelectorAll(".protyle-icon").length === 4 &&
+        icons.firstElementChild?.classList.contains("annot-quick-entry") &&
+        css.includes(".annot-quick-entry ~ .protyle-icon--first"),
+        String(icons.innerHTML));
 }
 
 plugin.onunload();

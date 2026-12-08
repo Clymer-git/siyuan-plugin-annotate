@@ -44,11 +44,9 @@ export const ICON_VIEWBOX = "-171 -171 1366 1366";
 const ICON = `<svg viewBox="${ICON_VIEWBOX}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${ICON_PATH}</svg>`;
 
 interface Installed {
-    /** 被插进按钮的那个原生组，卸载时按它还原圆角 */
+    /** 被插进按钮的那个原生组 */
     icons: HTMLElement;
     button: HTMLElement;
-    /** 原来那个按钮是不是 --only（唯一时四角都是圆角） */
-    restored: boolean;
 }
 
 export class QuickEntry {
@@ -72,17 +70,7 @@ export class QuickEntry {
     stop(): void {
         this.abort?.abort();
         this.abort = null;
-        for (const item of this.installed) {
-            item.button.remove();
-            // 还原：只剩原生按钮时它又该是 --only
-            if (item.restored) {
-                const only = item.icons.querySelector(".protyle-icon--last");
-                if (only) {
-                    only.classList.remove("protyle-icon--last");
-                    only.classList.add("protyle-icon--only");
-                }
-            }
-        }
+        for (const item of this.installed) item.button.remove();
         this.installed.clear();
         // 某些宿主在卸载阶段已经把文档销毁了
         if (typeof document !== "undefined") {
@@ -97,7 +85,11 @@ export class QuickEntry {
     };
 
     private inject(container: HTMLElement): void {
-        if (container.hasAttribute(MARK_ATTR)) return;
+        for (const item of this.installed) {
+            if (!item.button.isConnected || !item.icons.isConnected) this.installed.delete(item);
+        }
+        if (container.hasAttribute(MARK_ATTR) && container.querySelector(`.${BUTTON_CLASS}`)) return;
+        container.removeAttribute(MARK_ATTR);
         const icons = container.querySelector<HTMLElement>(".protyle-icons");
         // 按钮组还没渲染出来（图片仍在加载）：不标记，下次进入再试
         if (!icons) return;
@@ -113,25 +105,12 @@ export class QuickEntry {
         button.setAttribute("title", this.label());
         button.innerHTML = ICON;
 
-        const first = icons.firstElementChild as HTMLElement | null;
-        const restored = !!first?.classList.contains("protyle-icon--only");
-
         icons.insertBefore(button, icons.firstElementChild);
 
-        // 圆角类必须整组重算：思源自己的 syncIcons 就是这么干的。
-        // Mac 上原生可能有 3 颗（OCR / 复制图片 / 更多），只改「原来那颗」会算错，
-        // 表现就是我们的按钮和原生组各成一个圆角块、还留着一道缝。
-        const items = Array.from(icons.children).filter(
-            (el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("protyle-icon"));
-        items.forEach((el) => el.classList.remove("protyle-icon--first", "protyle-icon--last", "protyle-icon--only"));
-        if (items.length === 1) {
-            items[0].classList.add("protyle-icon--only");
-        } else if (items.length > 1) {
-            items[0].classList.add("protyle-icon--first");
-            items[items.length - 1].classList.add("protyle-icon--last");
-        }
+        // 不改原生按钮的 --only / --last：复制 PNG 与 OCR 会按这些状态寻找插入位置。
+        // 原生动作生成后思源会统一重算整组圆角；此前的临时圆角由插件 CSS 处理。
         container.setAttribute(MARK_ATTR, "1");
-        this.installed.add({icons, button, restored});
+        this.installed.add({icons, button});
 
         button.addEventListener("click", (event) => {
             // 别让这一次点击被思源当成「选中图片 / 打开原生菜单」

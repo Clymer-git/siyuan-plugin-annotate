@@ -9,6 +9,18 @@ import {fileURLToPath} from "node:url";
  * 由内核 loadCode() 读取并注入 <style id="pluginsStyle{name}">。
  */
 export default defineConfig({
+    plugins: [{
+        name: "jsquash-cjs-compat",
+        transform(code, id) {
+            if (!/node_modules[\\/]@jsquash[\\/]webp[\\/]codec[\\/]enc[\\/]webp_enc(?:_simd)?\.js$/.test(id)) return null;
+            return {
+                code: code
+                    .replace("var _scriptDir = import.meta.url;", 'var _scriptDir = "";')
+                    .replace(/const isServiceWorker=.*?var moduleOverrides=/s, "var moduleOverrides="),
+                map: null,
+            };
+        },
+    }],
     build: {
         target: "es2018",
         outDir: "dist",

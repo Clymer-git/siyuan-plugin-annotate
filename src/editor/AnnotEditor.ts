@@ -1,12 +1,7 @@
 /**
- * 标注编辑器（里程碑三：七种标注工具 + 侧边栏 + 属性面板）。
- *
- * 渲染骨架：底图 <img> 与 <svg> 在同一个 CSS transform 容器内，
- * SVG 的 viewBox 恒等于图片原始像素，所有几何数据与缩放解耦。
- * 所有标注都是纯数据对象，绘制/拖拽/属性修改改的都是 geometry 与 style，
- * 因此任何对象都能事后反复调整；历史栈只保存对象数组的快照。
- *
- * 里程碑三仍未做持久化：关闭再打开画面回到空白是预期行为（里程碑四实现）。
+ * 标注编辑器：底图 <img> 与 <svg> 共用 CSS transform 容器。
+ * SVG viewBox 使用图片原始像素坐标，几何数据与屏幕缩放解耦。
+ * 标注以数据对象保存，历史栈记录对象数组快照；保存时将成品和工程数据封装进 PNG。
  */
 
 import {Dialog, showMessage} from "siyuan";
@@ -20,13 +15,11 @@ import {LENGTH_UNITS, angleAt, formatAngle, formatMeasure, measureLabelPoint, me
     measureSuffix} from "./measure";
 import {MosaicRenderer} from "./mosaic";
 import {BlurRenderer, DEFAULT_BLUR_RADIUS, MAX_BLUR_RADIUS} from "./blur";
-import {loadScene, exportFlatPng} from "./persistence";
-import {notifySceneSaved} from "./preview";
+import {normalizeScene, exportFlatCanvas, exportFlatPng, assertCanvasSize} from "./persistence";
+import {bytesToDataUrl, embeddableMime} from "./imageSource";
+import {encodeCanvasWebp, prepareSpaceBase} from "./imageCodec";
 import {
-    bytesToDataUrl, embeddableMime, parseAnnotatedSvg,
-} from "./svgfile";
-import {
-    PACKAGE_VERSION, readPackage, writePackage, pngBytesOf,
+    PACKAGE_VERSION, PACKAGE_VERSION_V1, readPackage, hasPackage, writePackage, pngBytesOf,
     type ImageBase, type ImagePackage,
 } from "./imagePackage";
 import {Sidebar, type SidebarSelectMods} from "./sidebar";
@@ -116,8 +109,13 @@ import {
     type TextGeometry, type ToolType, type ViewportState,
 } from "../types";
 import {
-    getFileBlob, isMobileRuntime, putFile, replaceBlockImage, refreshImageSrc, type ImageTarget,
+    AssetPathConflictError, getFileBlob, isMobileRuntime, removeUnusedAsset,
+    replaceBlockImage, replaceInlineImage, refreshImageSrc, type ImageTarget,
 } from "../platform";
+import {allocateImageAssetPath, commitImageFile} from "./saveAsset";
+import {
+    AUTO_CLEANUP_STORAGE_KEY, isAutoCleanupEnabled, resumeUnusedAssetCleanups, scheduleUnusedAssetCleanup,
+} from "../assetCleanup";
 
 /** 触屏「停顿自动矫正」：适用的都是支持 Shift 约束的那几个工具 */
 const TOUCH_SNAP_TYPES = new Set<string>(["arrow", "line", "rect", "highlightRect", "ellipse", "spotlight", "magnifier"]);
@@ -174,6 +172,8 @@ function cropCursor(handle: CropHandle): string {
     }
 }
 export const THEME_STORAGE_KEY = "siyuan-plugin-annotate:theme";
+export const SAVE_MODE_STORAGE_KEY = "siyuan-plugin-annotate:save-mode";
+type SaveMode = "quality" | "space";
 
 /** 高亮的两种画法：笔迹涂抹 / 拖出矩形色块（两个端共用一个入口） */
 const HIGHLIGHT_MODES: {key: "brush" | "rect"; label: string; hint: string}[] = [
@@ -480,6 +480,9 @@ export class AnnotEditor {
     private resizeObserver: ResizeObserver | null = null;
     private stopThemeWatch: (() => void) | null = null;
     private themePreference: ThemePreference = "follow";
+    private saveMode: SaveMode = "quality";
+    private autoCleanup = true;
+    private mobileSavePopOpen = false;
 
     private viewport: ViewportState = {zoom: 1, panX: 0, panY: 0};
     /** 画布尺寸（= 画布坐标系范围，SVG viewBox 与它一致） */
@@ -509,9 +512,9 @@ export class AnnotEditor {
      *  - pinch     两指都在动 → 画布缩放
      */
     private gestureMode: "none" | "pending" | "constrain" | "pinch" = "none";
-    /** 每根手指落下时的起点，用来判断谁在动、谁按住不动 */
+    /** 单指落下或双指会合时的位置基准，只用会合后的位移判断手势 */
     private gestureStart = new Map<number, Point>();
-    /** 约束绘制时，最近一次移动的那根手指（抬起它＝这一笔结束） */
+    /** 约束绘制时固定的绘图指针（抬起它＝这一笔结束） */
     private gestureDriveId: number | null = null;
     /** 约束绘制时「按住不动」的那根手指（它一旦动起来就转成画布缩放） */
     private gestureHoldId: number | null = null;
@@ -703,12 +706,13 @@ export class AnnotEditor {
     private baseSource: ImageBase | null = null;
     /** 需要读盘拿底图字节时的资源路径（assets/xxx.png） */
     private sourceAssetPath = "";
-    /** 是不是从「自带工程数据的图片」打开的（画布以文件里的为准） */
-    private openedFromPackage = false;
-    /** 图片里自带的场景数据；旧版 SVG 也能拆出同一份数据 */
+    /** PNG 内嵌的场景数据（画布以文件里的为准） */
     private packageScene: AnnotScene | null = null;
 
     private finished = false;
+    private saving = false;
+    private saveController: AbortController | null = null;
+    private packageReadFailed = false;
 
     constructor(options: AnnotEditorOptions) {
         this.target = options.target;
@@ -867,6 +871,11 @@ export class AnnotEditor {
                 </div>`;
 
         const brand = this.t("editorTitle", "勾画阁·猫抓");
+        const saveModeOptions = `
+            <option value="quality" title="${this.t("saveModeQualityHint", "输出 PNG；PNG 原图直接覆盖，其他格式另存为 PNG")}">${this.t("saveModeQuality", "标准模式（PNG）")}</option>
+            <option value="space" title="${this.t("saveModeSpaceHint", "输出 WebP，文件通常更小；WebP 原图直接覆盖，其他格式另存为 WebP")} ${this.t("saveModeIrreversible", "轻量模式对原始底图的转换不可逆，切回标准模式不会恢复原始文件")}">${this.t("saveModeSpace", "轻量模式（WebP）")}</option>`;
+        const saveModeHint = this.t("tip.saveMode", "标准模式输出 PNG，轻量模式输出 WebP。同格式直接覆盖，所有引用都会显示新图；其他格式另存并换链。轻量模式对原始底图的转换不可逆，切回标准模式不会恢复原始文件");
+        const autoCleanupHint = this.t("tip.autoCleanup", "换链成功后，后台自动清理不再被引用的旧图；仍被引用或清理失败时保留");
         this.root = document.createElement("div");
         this.root.className = this.mobile ? "annot-root annot-root--mobile" : "annot-root";
         this.root.setAttribute("data-annot-plugin-root", "siyuan-plugin-annotate");
@@ -878,11 +887,15 @@ export class AnnotEditor {
                     <button type="button" class="annot-icon-button" data-action="redo" title="${this.t("tip.redoShortcut", "重做（Ctrl+Shift+Z）")}" aria-label="${this.t("tip.redo", "重做")}">${REDO_ICON}</button>
                 </div>
                 <span class="annot-titlebar__spacer"></span>
-                <select class="annot-theme-select" data-role="theme-select" title="${this.t("tip.interfaceColor", "界面颜色")}" aria-label="${this.t("tip.interfaceColor", "界面颜色")}">
+                <span class="annot-select-shell"><select class="annot-theme-select" data-role="theme-select" title="${this.t("tip.interfaceColor", "界面颜色")}" aria-label="${this.t("tip.interfaceColor", "界面颜色")}">
                     <option value="follow">${this.t("themeFollow", "跟随思源")}</option>
                     <option value="light">${this.t("themeLight", "强制浅色")}</option>
                     <option value="dark">${this.t("themeDark", "强制深色")}</option>
-                </select>
+                </select></span>
+                <span class="annot-select-shell annot-save-mode-shell"><select class="annot-theme-select annot-save-mode-select" data-role="save-mode-select"
+                    title="${saveModeHint}" aria-label="${saveModeHint}">${saveModeOptions}</select></span>
+                <button type="button" class="annot-btn annot-auto-cleanup" data-action="auto-cleanup"
+                    title="${autoCleanupHint}" aria-label="${this.t("autoCleanup", "自动清理旧图")}" aria-pressed="true">${this.t("autoCleanup", "自动清理旧图")}</button>
                 <button type="button" class="annot-btn" data-action="close"
                     title="${this.t("tip.cancelClose", "取消：不保存这次的修改，直接关掉")}">${this.t("close", "取消")}</button>
                 <button type="button" class="annot-btn annot-btn--primary" data-action="save"
@@ -898,6 +911,8 @@ export class AnnotEditor {
                     <button type="button" class="annot-icon-button" data-action="redo" title="${this.t("tip.redo", "重做")}" aria-label="${this.t("tip.redo", "重做")}">${REDO_ICON}</button>
                 </div>
                 <span class="annot-mobile-top__spacer"></span>
+                <button type="button" class="annot-btn annot-mobile-top__save-mode-toggle" data-action="mobile-save-pop"
+                    title="${saveModeHint}" aria-label="${saveModeHint}" aria-haspopup="dialog" aria-expanded="false">${this.t(this.saveMode === "space" ? "saveModeShortSpace" : "saveModeShortQuality", this.saveMode === "space" ? "轻量" : "标准")}</button>
                 <button type="button" class="annot-btn annot-btn--primary annot-mobile-top__done" data-action="save" title="${this.t("tip.saveClose", "保存：写回笔记里的这张图并关掉")}">${this.t("save", "保存")}</button>
             </div>
             ` : ""}
@@ -1130,16 +1145,21 @@ export class AnnotEditor {
             }, this.abort.signal, {mobile: this.mobile, t: (key, fallback) => this.t(key, fallback)});
         }
 
-        // 主题偏好本地持久化；卸载插件时会清掉
+        // 主题与保存模式偏好本地持久化；卸载插件时会清掉
         try {
             const saved = readItem(THEME_STORAGE_KEY);
             if (saved === "follow" || saved === "light" || saved === "dark") this.themePreference = saved;
+            const savedMode = readItem(SAVE_MODE_STORAGE_KEY);
+            if (savedMode === "quality" || savedMode === "space") this.saveMode = savedMode;
+            this.autoCleanup = isAutoCleanupEnabled();
         } catch {
-            // 隐私模式下 localStorage 不可用，按跟随思源处理
+            // 隐私模式下 localStorage 不可用，使用默认偏好
         }
 
         this.bindEvents();
         applyTheme(this.root, this.themePreference);
+        this.setSaveMode(this.saveMode);
+        this.syncAutoCleanup();
         this.updateCompact();
         this.syncToolColumns();
         // 首帧布局稳定后再量一次，避免对话框刚出现时高度还没定下来
@@ -1160,7 +1180,7 @@ export class AnnotEditor {
         // 用户上传的字体单独读一次目录并注册
         this.systemFonts = detectSystemFonts();
         void queryLocalFonts().then((list) => {
-            if (!list.length) return;
+            if (this.finished || !list.length) return;
             // 本地字体接口给的更全（还带本地化全名），以它为准，缺的补上
             const seen = new Set(list.map((item) => item.family));
             const merged = [...list, ...this.systemFonts.filter((item) => !seen.has(item.family))]
@@ -1170,7 +1190,7 @@ export class AnnotEditor {
             if (this.activeTool === "text") this.render();
         });
         void loadUploadedFonts().then((list) => {
-            if (!list.length) return;
+            if (this.finished || !list.length) return;
             this.uploadedFonts = list;
             if (this.activeTool === "text") this.render();
         });
@@ -1207,6 +1227,12 @@ export class AnnotEditor {
             // 只认真正的按钮。画布 SVG 也曾带 data-tool 属性（用于光标样式），
             // 宽泛选择器会把「点画布」误判成「点工具按钮」，导致文字输入刚打开就被切换工具结束。
             const clicked = event.target as Element | null;
+            if (this.saving) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (clicked?.closest('[data-action="close"]')) this.close();
+                return;
+            }
             // 档位点击会重画整排按钮，之后 clicked 已脱离文档，closest 查不到祖先；
             // 这里在事件进来时就按「派发路径」判断命中区域，避免把自己刚打开的小窗关掉。
             const path: EventTarget[] = typeof event.composedPath === "function" ? event.composedPath() : [];
@@ -1228,6 +1254,8 @@ export class AnnotEditor {
                 this.numberStyleOpen = false;
                 this.closeNumberPickers();
             }
+            if (this.mobileSavePopOpen && !pathHas('[data-role="mobile-save-pop"]') &&
+                !pathHas('[data-action="mobile-save-pop"]')) this.closeMobileSavePop();
             // 顶部栏气泡：点栏外收起；栏内的选项由自己的 action 处理，处理完统一收尾
             if (this.mobilePopKey && !pathHas(".annot-mobile-topbar")) {
                 this.mobilePopKey = null;
@@ -1301,6 +1329,13 @@ export class AnnotEditor {
             else if (action === "undo") this.undo();
             else if (action === "redo") this.redo();
             else if (action === "save") void this.saveAndClose();
+            else if (action === "mobile-save-pop") this.toggleMobileSavePop();
+            else if (action === "mobile-save-mode") {
+                const mode = button.getAttribute("data-value");
+                if (mode === "quality" || mode === "space") this.setSaveMode(mode);
+                this.closeMobileSavePop();
+            }
+            else if (action === "auto-cleanup") this.setAutoCleanup(!this.autoCleanup);
             else if (action === "close") this.close();
             else if (action === "fullscreen") this.toggleFullscreen();
             else if (action === "align-mode") this.toggleAlignMode();
@@ -1567,6 +1602,10 @@ export class AnnotEditor {
                 this.setThemePreference(select.value as ThemePreference);
                 return;
             }
+            const modeSelect = target?.closest?.("[data-role='save-mode-select']") as HTMLSelectElement | null;
+            if (modeSelect && (modeSelect.value === "quality" || modeSelect.value === "space")) {
+                this.setSaveMode(modeSelect.value);
+            }
         }, {signal});
 
         // 正在打字时点顶栏、悬浮栏、各种小弹窗：只是调参数，不该把焦点从输入框抢走。
@@ -1722,13 +1761,16 @@ export class AnnotEditor {
 
         // 滚轮以鼠标位置为焦点缩放；按住空格或中键拖动平移画布
         // ---------------------------------------------------------------- 触摸手势（移动端）
-        // 双指：捏合缩放 + 拖动平移；两根手指一落下就取消正在进行的绘制，避免误画。
+        // 双指：捏合缩放 + 拖动平移；也可让已开始的单指绘制接续为约束绘制。
         const stageEl = this.stage;
         if (stageEl) {
             const spread = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
             const middle = (a: Point, b: Point): Point => ({x: (a.x + b.x) / 2, y: (a.y + b.y) / 2});
             stageEl.addEventListener("pointerdown", (event) => {
                 if (event.pointerType === "mouse") return;
+                const previousPointerId = this.touchPoints.size === 1
+                    ? Array.from(this.touchPoints.keys())[0]
+                    : null;
                 this.touchPoints.set(event.pointerId, {x: event.clientX, y: event.clientY});
                 this.gestureStart.set(event.pointerId, {x: event.clientX, y: event.clientY});
                 if (this.touchPoints.size === 1) {
@@ -1749,6 +1791,11 @@ export class AnnotEditor {
                     this.cancelSmartTap();
                     this.gestureMode = "pending";
                     this.gestureLocked = true;
+                    this.gestureDriveId = this.drag ? previousPointerId : null;
+                    // 第一指加入前的位移属于已经开始的这一笔，不能把它误判成双指缩放。
+                    // 从两指会合的位置重新判断接下来是谁在画、谁负责按住。
+                    this.gestureStart.clear();
+                    for (const [id, point] of this.touchPoints) this.gestureStart.set(id, {...point});
                     // 文字工具下第一根手指可能已经点开了一个空输入框：
                     // 双指是想缩放，把它撤掉，别留下一个空文字对象
                     if (this.editingTextId && this.textEditor && !this.textEditor.value.trim()) {
@@ -1776,8 +1823,9 @@ export class AnnotEditor {
                         this.enterPinch();
                         return;
                     }
-                    this.gestureDriveId = event.pointerId;
-                    this.gestureDrawTo(event.pointerId, event.clientX, event.clientY);
+                    if (event.pointerId === this.gestureDriveId) {
+                        this.gestureDrawTo(event.pointerId, event.clientX, event.clientY);
+                    }
                     return;
                 }
                 const pinch = this.pinch;
@@ -1806,6 +1854,22 @@ export class AnnotEditor {
                 const mode = this.gestureMode;
                 this.touchPoints.delete(id);
                 this.gestureStart.delete(id);
+                if (mode === "pending" && this.touchPoints.size === 1) {
+                    // 还没分手势就抬起一指：旧草稿只能由它原来的指针提交，
+                    // 绝不能让事件继续落到 <svg>，拿另一根手指的坐标收尾。
+                    event.stopPropagation();
+                    const commit = id === this.gestureDriveId && !!this.drag;
+                    this.gestureMode = "none";
+                    this.gestureLocked = false;
+                    this.forceShift = false;
+                    this.gestureDriveId = null;
+                    this.gestureHoldId = null;
+                    this.pinch = null;
+                    if (commit) this.onPointerUp(this.fakePointer(id, event.clientX, event.clientY));
+                    const [remainingId, remainingPoint] = Array.from(this.touchPoints.entries())[0];
+                    this.gestureStart.set(remainingId, {...remainingPoint});
+                    return;
+                }
                 if (mode === "constrain") {
                     const wasDrive = id === this.gestureDriveId;
                     if (this.touchPoints.size === 0) {
@@ -2053,42 +2117,38 @@ export class AnnotEditor {
 
     // ---------------------------------------------------------------- 底图与视口
     /**
-     * 打开图片。
-     *
-     * 参考插件的做法：直接读图片文件的字节，看里面有没有内嵌的工程数据。
-     * 有（本插件保存过的 PNG）就拆出「完整原始底图 + 场景」继续编辑，
-     * 没有就当普通图片打开。旧版生成的 -annot.svg 也还能拆开读一次，
-     * 但保存时会转成新的 PNG 封装。
+     * 读取 PNG 内嵌的工程数据，恢复完整原图、画布与标注。
+     * 普通图片没有工程数据，直接按原图打开。
      */
     private async loadBase(target: ImageTarget): Promise<void> {
         const path = target.assetPath;
+        this.packageReadFailed = false;
         if (path) {
+            let packaged = false;
             try {
                 const blob = await getFileBlob(`data/${path}`);
                 const bytes = new Uint8Array(await blob.arrayBuffer());
                 if (this.finished) return;
+                packaged = hasPackage(bytes);
                 const pack = readPackage(bytes);
-                if (pack) {
-                    this.openedFromPackage = true;
+                const scene = pack ? normalizeScene(pack.scene) : null;
+                if (pack && scene) {
                     this.baseSource = pack.base;
-                    this.packageScene = pack.scene;
-                    this.loadBaseImage(pack.base.dataUrl, this.canvasFromScene(pack.scene));
+                    this.packageScene = scene;
+                    this.loadBaseImage(pack.base.dataUrl, this.canvasFromScene(scene));
                     return;
                 }
-                // 老版本留下来的 -annot.svg：只读兼容，保存后自动升级成 PNG 封装
-                if (/\.svg$/i.test(path)) {
-                    const legacy = parseAnnotatedSvg(new TextDecoder().decode(bytes));
-                    if (legacy) {
-                        this.openedFromPackage = true;
-                        this.baseSource = legacy.base;
-                        this.packageScene = legacy.scene;
-                        this.loadBaseImage(legacy.base.dataUrl,
-                            this.canvasFromScene(legacy.scene) ?? legacy.canvas);
-                        return;
-                    }
+                if (packaged) {
+                    this.packageReadFailed = true;
+                    this.showError(this.t("status.packageReadFailed",
+                        "图片内的可编辑工程数据损坏或版本不兼容；可以查看成品，但已阻止覆盖保存"));
                 }
             } catch {
-                // 读不到资源 / 不是我们生成的图片：按普通图片处理
+                if (packaged) {
+                    this.packageReadFailed = true;
+                    this.showError(this.t("status.packageReadError",
+                        "图片内的可编辑工程数据无法读取；可以查看成品，但已阻止覆盖保存"));
+                }
             }
         }
         this.sourceAssetPath = path;
@@ -2142,7 +2202,7 @@ export class AnnotEditor {
             this.initialFitDone = false;
             this.fitAfterLayout();
             this.render();
-            void this.restoreScene();
+            this.restoreScene();
         }, {once: true, signal});
         img.addEventListener("error", () => {
             this.showError(this.t("imageLoadFailed", "图片加载失败，请确认资源文件仍然存在"));
@@ -3844,6 +3904,13 @@ export class AnnotEditor {
 
     // ---------------------------------------------------------------- 快捷键
     private onKeyDown(e: KeyboardEvent): void {
+        if (this.saving) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            e.stopPropagation();
+            if ((e.key || "").toLowerCase() === "escape") this.close();
+            return;
+        }
         const mod = e.ctrlKey || e.metaKey;
         const key = (e.key || "").toLowerCase();
         // 🚨 撤销/重做键永远由插件接管，**哪怕焦点在插件内的数字输入框里**。
@@ -4513,23 +4580,6 @@ export class AnnotEditor {
      */
     private enterConstrain(): void {
         if (this.gestureMode === "constrain") return;
-        this.gestureMode = "constrain";
-        this.forceShift = true;
-        this.gestureLocked = false;
-        // 记下「按住不动」的那一根：后面只盯它，负责画的那根本来就会一直跑
-        for (const [id, p] of this.touchPoints) {
-            const start = this.gestureStart.get(id);
-            if (start && Math.hypot(p.x - start.x, p.y - start.y) <= GESTURE_HOLD_SLOP) {
-                this.gestureHoldId = id;
-                break;
-            }
-        }
-        // 以「移动的那根手指」作为绘图指针：第一根手指之前可能已经落下并起了个草稿，
-        // 这里先丢掉，从移动指的位置重新起笔，起点才和用户正在拖的那根手一致。
-        if (this.drag) {
-            this.drag = null;
-            this.draft = null;
-        }
         const entry = Array.from(this.touchPoints.entries()).find(([id]) => {
             const start = this.gestureStart.get(id);
             const p = this.touchPoints.get(id);
@@ -4537,8 +4587,30 @@ export class AnnotEditor {
         });
         if (!entry) return;
         const [id, p] = entry;
+        const continueCurrentDraft = !!this.drag && this.gestureDriveId === id;
+        this.gestureMode = "constrain";
+        this.forceShift = true;
+        this.gestureLocked = false;
+        this.gestureHoldId = null;
+        // 记下「按住不动」的那一根：后面只盯它，负责画的那根本来就会一直跑
+        for (const [touchId, point] of this.touchPoints) {
+            if (touchId === id) continue;
+            const start = this.gestureStart.get(touchId);
+            if (start && Math.hypot(point.x - start.x, point.y - start.y) <= GESTURE_HOLD_SLOP) {
+                this.gestureHoldId = touchId;
+                break;
+            }
+        }
+        this.resetTouchHold();
+        if (!continueCurrentDraft) {
+            // 绘图指针确实换到另一根手指时才重开草稿；同一根继续画必须保留原起点。
+            this.drag = null;
+            this.draft = null;
+            this.lineTouch = null;
+        }
         this.gestureDriveId = id;
-        this.onPointerDown(this.fakePointer(id, p.x, p.y));
+        if (continueCurrentDraft) this.gestureDrawTo(id, p.x, p.y);
+        else this.onPointerDown(this.fakePointer(id, p.x, p.y));
     }
 
     /** 约束绘制期间，把手指位置喂给正常的绘制流程（Shift 已强制打开） */
@@ -5551,6 +5623,9 @@ export class AnnotEditor {
         }
         const themeSelect = this.root.querySelector<HTMLSelectElement>('[data-role="theme-select"]');
         if (themeSelect) themeSelect.value = this.themePreference;
+        this.root.querySelectorAll<HTMLSelectElement>('[data-role="save-mode-select"]').forEach((select) => {
+            select.value = this.saveMode;
+        });
         // 属性名与工具栏的 data-tool 区分开，避免任何选择器把画布当成工具按钮
         this.svg?.setAttribute("data-active-tool", this.activeTool);
         this.root.classList.toggle("is-cropping", this.cropMode);
@@ -6647,6 +6722,99 @@ export class AnnotEditor {
         if (select) select.value = preference;
     }
 
+    private setSaveMode(mode: SaveMode): void {
+        this.saveMode = mode;
+        try {
+            writeItem(SAVE_MODE_STORAGE_KEY, mode);
+        } catch {
+            // 隐私模式下忽略
+        }
+        this.root?.querySelectorAll<HTMLSelectElement>('[data-role="save-mode-select"]').forEach((select) => {
+            select.value = mode;
+        });
+        this.syncMobileSaveControls();
+        this.renderMobileSavePop();
+    }
+
+    private setAutoCleanup(enabled: boolean): void {
+        this.autoCleanup = enabled;
+        writeItem(AUTO_CLEANUP_STORAGE_KEY, String(enabled));
+        this.syncAutoCleanup();
+        if (enabled) resumeUnusedAssetCleanups();
+    }
+
+    private syncAutoCleanup(): void {
+        this.root?.querySelectorAll<HTMLButtonElement>('[data-action="auto-cleanup"]').forEach((button) => {
+            button.classList.toggle("is-active", this.autoCleanup);
+            button.setAttribute("aria-pressed", String(this.autoCleanup));
+        });
+        this.renderMobileSavePop();
+    }
+
+    private toggleMobileSavePop(): void {
+        this.mobileSavePopOpen = !this.mobileSavePopOpen;
+        if (this.mobileSavePopOpen && this.mobilePopKey) {
+            this.mobilePopKey = null;
+            this.renderMobileTopbar();
+        }
+        this.renderMobileSavePop();
+        this.syncMobileSaveControls();
+    }
+
+    private closeMobileSavePop(): void {
+        if (!this.mobileSavePopOpen) return;
+        this.mobileSavePopOpen = false;
+        this.renderMobileSavePop();
+        this.syncMobileSaveControls();
+    }
+
+    private syncMobileSaveControls(): void {
+        const button = this.root?.querySelector<HTMLButtonElement>('[data-action="mobile-save-pop"]');
+        if (!button) return;
+        const space = this.saveMode === "space";
+        button.textContent = this.t(space ? "saveModeShortSpace" : "saveModeShortQuality", space ? "轻量" : "标准");
+        button.setAttribute("aria-expanded", String(this.mobileSavePopOpen));
+    }
+
+    private renderMobileSavePop(): void {
+        if (!this.mobile || !this.root) return;
+        this.root.querySelector('[data-role="mobile-save-pop"]')?.remove();
+        const button = this.root.querySelector<HTMLButtonElement>('[data-action="mobile-save-pop"]');
+        if (!this.mobileSavePopOpen || !button) return;
+        const mode = (value: SaveMode, labelKey: string, fallback: string): string => {
+            const active = this.saveMode === value;
+            return `<button type="button" class="annot-mobile-pop__item annot-save-pop__mode${active ? " is-active" : ""}"
+                data-action="mobile-save-mode" data-value="${value}" aria-pressed="${active}">${this.t(labelKey, fallback)}</button>`;
+        };
+        const cleanupState = this.t(this.autoCleanup ? "autoCleanupOn" : "autoCleanupOff", this.autoCleanup ? "开启" : "关闭");
+        const pop = document.createElement("div");
+        pop.className = "annot-mobile-pop annot-save-pop";
+        pop.dataset.role = "mobile-save-pop";
+        pop.setAttribute("role", "dialog");
+        pop.setAttribute("aria-label", this.t("tip.saveMode", "保存模式"));
+        pop.innerHTML = mode("quality", "saveModeQuality", "标准模式（PNG）")
+            + mode("space", "saveModeSpace", "轻量模式（WebP）")
+            + '<span class="annot-mobile-pop__hr" aria-hidden="true"></span>'
+            + `<button type="button" class="annot-save-pop__cleanup${this.autoCleanup ? " is-active" : ""}"
+                data-action="auto-cleanup" aria-pressed="${this.autoCleanup}" title="${this.t("tip.autoCleanup", "自动清理旧图")}">
+                <span>${this.t("autoCleanup", "自动清理旧图")}</span><b>${cleanupState}</b></button>`;
+        this.root.append(pop);
+
+        const rootBox = this.root.getBoundingClientRect();
+        const buttonBox = button.getBoundingClientRect();
+        const topBar = this.root.querySelector<HTMLElement>(".annot-mobile-top");
+        const top = topBar ? topBar.getBoundingClientRect().bottom - rootBox.top + 9 : 56;
+        const width = pop.getBoundingClientRect().width || Math.min(240, rootBox.width - 20);
+        const center = buttonBox.left + buttonBox.width / 2 - rootBox.left;
+        const left = Math.max(10, Math.min(center - width / 2, rootBox.width - width - 10));
+        pop.style.top = `${Math.round(top)}px`;
+        pop.style.left = `${Math.round(left)}px`;
+        pop.style.right = "auto";
+        pop.style.margin = "0";
+        pop.style.maxWidth = `${Math.round(rootBox.width - 20)}px`;
+        pop.style.setProperty("--tip-x", `${Math.round(Math.max(18, Math.min(width - 18, center - left)))}px`);
+    }
+
     private toggleHelp(force?: boolean): void {
         this.helpVisible = force ?? !this.helpVisible;
         const help = this.root?.querySelector<HTMLElement>('[data-role="help"]');
@@ -7463,6 +7631,15 @@ export class AnnotEditor {
             };
             worker.onerror = () => {
                 this.smartWorkerBroken = true;
+                this.smartWorker = null;
+                const jobs = [...this.smartJobs.values()];
+                this.smartJobs.clear();
+                try {
+                    worker.terminate();
+                } catch {
+                    // Worker 已经异常终止
+                }
+                jobs.forEach((callback) => callback(null));
             };
             this.smartWorker = worker;
             return worker;
@@ -8426,7 +8603,7 @@ export class AnnotEditor {
             return;
         }
         const baked = session.bake(rect);
-        // 累计裁剪窗口随场景写进 SVG 的 metadata 与 sidecar，下次才扩得回来
+        // 累计裁剪窗口随场景写进 PNG 工程数据，下次编辑还能扩回外围
         this.scene.crop = baked.crop;
         // 标注整体平移到新画布原点，画面与标注的相对位置保持不变
         remapObjects(this.scene.objects, (p) => ({x: p.x + baked.shift.x, y: p.y + baked.shift.y}));
@@ -8805,17 +8982,11 @@ export class AnnotEditor {
     }
 
     // ---------------------------------------------------------------- 持久化
-    /**
-     * 打开时恢复场景。
-     * 图片文件里内嵌的工程数据最权威；只有老版本留下、还没转成新封装的图，
-     * 才去读一次旧的附档（只读，从此不再写附档）。
-     */
-    private async restoreScene(): Promise<void> {
+    /** 从 PNG 内嵌的工程数据恢复标注、画布和裁剪窗口。 */
+    private restoreScene(): void {
         if (this.finished) return;
         try {
-            const embedded = this.packageScene;
-            const legacy = embedded ? null : await loadScene(this.target.blockId, this.target.assetPath);
-            const saved = embedded ?? legacy;
+            const saved = this.packageScene;
             if (!saved || this.finished) return;
             this.scene.objects = saved.objects;
             this.scene.imageWidth = this.naturalWidth;
@@ -8827,41 +8998,35 @@ export class AnnotEditor {
                 this.scene.canvas.naturalWidth = this.naturalWidth;
                 this.scene.canvas.naturalHeight = this.naturalHeight;
             }
-            // 裁剪窗口显式存在场景里；老场景没这个字段就从矩阵反推，结果一致
             this.scene.crop = saved.crop ?? cropWindowOf(this.scene.canvas);
             this.scene.blockId = this.target.blockId || saved.blockId;
             this.scene.assetPath = this.target.assetPath || saved.assetPath;
             this.history.reset(this.snapshot());
             this.selectedId = null;
             this.applyCanvas();
-            // 每次打开都重新适应窗口（不再沿用上次的缩放，避免一进来就被裁掉）。
-            // 还原画布尺寸可能和原图不同（以前旋转/裁切过），所以这里再强制适应一次。
+            // 每次打开都重新适应窗口，避免沿用上次的缩放后画面被裁掉。
             this.userAdjustedViewport = false;
             this.initialFitDone = false;
             this.fitAfterLayout();
             this.render();
-            this.setStatus(this.openedFromPackage
-                ? this.plural(this.scene.objects.length,
-                    ["status.restoredFromImageOne", "已从图片里恢复 1 个标注，可以继续编辑"],
-                    ["status.restoredFromImage", "已从图片里恢复 {n} 个标注，可以继续编辑"])
-                : this.plural(this.scene.objects.length,
-                    ["status.restoredOne", "已还原 1 个标注"],
-                    ["status.restored", "已还原 {n} 个标注"]));
+            this.setStatus(this.plural(this.scene.objects.length,
+                ["status.restoredFromImageOne", "已从图片里恢复 1 个标注，可以继续编辑"],
+                ["status.restoredFromImage", "已从图片里恢复 {n} 个标注，可以继续编辑"]));
         } catch {
             // 读取失败不阻止继续编辑，按空白画布处理
         }
     }
 
     /**
-     * 取完整原始底图，写进 PNG 的工程数据里。
-     * 能直接内嵌的格式（png / jpg / gif / webp）原样保留，绝不做二次压缩；
+     * 取完整底图写进工程数据。旧工程可能已保存为 WebP，这里只读取、不再转换。
+     * 未编辑图片中可直接内嵌的格式（png / jpg / gif / webp）原样保留；
      * 其余格式（svg / bmp / avif / heic…）先画成 PNG 再内嵌。
      */
-    private async resolveBaseSource(): Promise<ImageBase> {
+    private async resolveBaseSource(signal?: AbortSignal): Promise<ImageBase> {
         if (this.baseSource) return this.baseSource;
         const path = this.sourceAssetPath;
-        if (!path) throw new Error("找不到原始图片");
-        const blob = await getFileBlob(`data/${path}`);
+        if (!path) throw new Error(this.t("err.sourceMissing", "找不到原始图片"));
+        const blob = await getFileBlob(`data/${path}`, signal);
         const mime = embeddableMime(path);
         if (mime) {
             this.baseSource = {
@@ -8872,7 +9037,8 @@ export class AnnotEditor {
             return this.baseSource;
         }
         const img = this.baseImage;
-        if (!img) throw new Error("底图还没载入完成");
+        if (!img) throw new Error(this.t("err.baseNotLoaded", "底图还没载入完成"));
+        assertCanvasSize(Math.max(1, this.naturalWidth), Math.max(1, this.naturalHeight));
         const offscreen = document.createElement("canvas");
         offscreen.width = Math.max(1, this.naturalWidth);
         offscreen.height = Math.max(1, this.naturalHeight);
@@ -8886,23 +9052,40 @@ export class AnnotEditor {
     }
 
     /**
-     * 把「成品画面 + 可继续编辑的工程数据」写成一张 PNG，覆盖笔记里正在引用的资源。
+     * 把「成品画面 + 可继续编辑的工程数据」封装进 PNG 或 WebP。
      *
-     * 这是参考插件 imgReEditor 的做法：文件就一个、路径不变、不写附档。
-     * 因此改一百次也只会有这一张图，思源的资源管理能正常识别与清理；
-     * 正文、双击看图、导出、手机端看到的是 PNG 里的成品，右键进插件时
-     * 再从 tEXt 元数据里拆出完整原图与矢量标注继续改。
-     *
-     * 注意：v0.10.6~v0.10.10 曾改成「每次生成带内容指纹的新文件名」来绕开浏览器缓存，
-     * 虽然解决了「保存后正文不刷新」，但会在资源里留下多余 PNG、并且在「没改任何东西
-     * 直接保存」时把正文那张图弄成破图。用户确认后 v0.10.11 回到这里的单文件方案：
-     * 覆盖同一个资源 + 给 img.src 加缓存串刷新（代价是双击看图可能定位不到，已知）。
+     * 扩展名匹配时直接覆盖原资源；格式变化时另存并更新当前图片链接。
+     * 图文混排只替换当前 img，保留同段文字和其它图片。换链成功后按用户设置清理旧图。
+     * 重新编辑时，从 tEXt / zTXt 工程数据里拆出完整底图与矢量标注继续修改。
      */
-    private async writePackagedImage(): Promise<string> {
-        const base = await this.resolveBaseSource();
+    private ensureSaveActive(signal: AbortSignal): void {
+        if (this.finished || signal.aborted) throw new DOMException("保存已取消", "AbortError");
+    }
+
+    private setSaving(saving: boolean): void {
+        this.saving = saving;
+        if (saving) this.closeMobileSavePop();
+        this.root?.classList.toggle("is-saving", saving);
+        if (saving) this.root?.setAttribute("aria-busy", "true");
+        else this.root?.removeAttribute("aria-busy");
+        this.root?.querySelectorAll<HTMLButtonElement>('[data-action="save"]').forEach((button) => {
+            button.disabled = saving;
+        });
+        this.root?.querySelectorAll<HTMLSelectElement>('[data-role="save-mode-select"]').forEach((select) => {
+            select.disabled = saving;
+        });
+        this.root?.querySelectorAll<HTMLButtonElement>('[data-action="auto-cleanup"]').forEach((button) => {
+            button.disabled = saving;
+        });
+        if (saving) this.setStatus(this.t("status.saving", "正在保存并校验图片，请稍候…"));
+    }
+
+    private async writePackagedImage(signal: AbortSignal): Promise<string> {
+        const originalBase = await this.resolveBaseSource(signal);
+        this.ensureSaveActive(signal);
         const layer = this.objectLayer;
         const image = this.baseImage;
-        if (!layer || !image) throw new Error("编辑器还没准备好，无法保存图片");
+        if (!layer || !image) throw new Error(this.t("err.editorNotReady", "编辑器还没准备好，无法保存图片"));
 
         // 1) 所见即所得的成品位图
         //    用到上传字体时要把字体数据带进这次导出，否则独立 SVG 里没有该字体、字形会回退
@@ -8911,88 +9094,153 @@ export class AnnotEditor {
             .map((object) => object.style.fontFamily)
             .filter((family): family is string => Boolean(family)))];
         const fontCss = await buildFontFaceCss(usedFonts);
-        const png = await exportFlatPng(image, layer, this.scene.canvas, fontCss);
-        // 2) 工程数据：完整原始底图 + 矢量标注 + 画布 / 裁剪窗口
-        const scene: AnnotScene = {
+        this.ensureSaveActive(signal);
+        const scene: AnnotScene = JSON.parse(JSON.stringify({
             ...this.scene,
             canvas: {...this.scene.canvas, matrix: {...this.scene.canvas.matrix}},
             objects: this.scene.objects,
             assetPath: "",
-        };
-        const flat = await pngBytesOf(png);
-        const packed = writePackage(flat, {
-            version: PACKAGE_VERSION, base, scene,
-        });
-
-        // 3) 目标路径：PNG 直接覆盖原文件；其它格式首次换成一个固定的 -annot.png
-        const current = this.target.assetPath || this.sourceAssetPath;
-        if (!current) throw new Error("找不到图片资源路径");
-        let assetPath = current;
-        if (!/\.png$/i.test(current)) {
-            const name = current.split("/").pop() || "image";
-            const dir = current.slice(0, current.lastIndexOf("/") + 1);
-            const stem = name.replace(/\.[^.]+$/, "").replace(/-annot$/, "");
-            // 图文混排时绝不改笔记内容，直接覆盖原文件（PNG 字节浏览器按内容解码）
-            assetPath = this.target.pureImage ? `${dir}${stem}-annot.png` : current;
+        })) as AnnotScene;
+        const space = this.saveMode === "space";
+        let base = originalBase;
+        let lossless = true;
+        if (space) {
+            const prepared = await prepareSpaceBase(image, originalBase, signal);
+            base = prepared.base;
+            lossless = prepared.lossless;
         }
-        const blob = new Blob([new Uint8Array(packed)], {type: "image/png"});
-        await putFile(`data/${assetPath}`, blob, assetPath.split("/").pop() || "image.png");
-
-        // 4) 路径没变就只刷新 img.src；宽度 / 图注 / 块属性 / 同段文字一概不动
-        if (assetPath === current) {
-            refreshImageSrc(current);
+        this.ensureSaveActive(signal);
+        let packed: Uint8Array;
+        if (space) {
+            const canvas = await exportFlatCanvas(image, layer, scene.canvas, fontCss);
+            this.ensureSaveActive(signal);
+            packed = writePackage(await encodeCanvasWebp(canvas, lossless, signal), {
+                version: PACKAGE_VERSION, base, scene,
+            });
         } else {
-            const blockId = this.scene.blockId || this.target.blockId;
-            if (!blockId) throw new Error("找不到块 ID");
-            await replaceBlockImage(blockId, assetPath, {
-                width: this.target.displayWidth,
-                alt: this.target.alt,
-                title: this.target.title,
+            const png = await exportFlatPng(image, layer, scene.canvas, fontCss);
+            this.ensureSaveActive(signal);
+            packed = writePackage(await pngBytesOf(png), {
+                version: PACKAGE_VERSION_V1, base, scene,
             });
         }
-        return assetPath;
+        this.ensureSaveActive(signal);
+
+        // 同格式直接覆盖原资源，所有引用都会显示新图；格式变化才另存并换链。
+        const current = this.target.assetPath || this.sourceAssetPath;
+        if (!current) throw new Error(this.t("err.assetPathMissing", "找不到图片资源路径"));
+        const extension = space ? "webp" : "png";
+        let assetPath = current;
+        const needsNewAsset = !new RegExp(`\\.${extension}$`, "i").test(current);
+        this.ensureSaveActive(signal);
+        let newFileWritten = false;
+        let linked = false;
+        try {
+            if (needsNewAsset) {
+                const name = current.split("/").pop() || "image";
+                const dir = current.slice(0, current.lastIndexOf("/") + 1);
+                const stem = name.replace(/\.[^.]+$/, "").replace(/-annot(?:-[0-9a-f]{8})?$/i, "");
+                const blockId = this.scene.blockId || this.target.blockId;
+                if (!blockId) throw new Error(this.t("err.blockIdMissing", "找不到块 ID"));
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    assetPath = await allocateImageAssetPath(`${dir}${stem}-annot.${extension}`, signal);
+                    try {
+                        await commitImageFile(current, assetPath, packed, signal);
+                        break;
+                    } catch (error) {
+                        if (!(error instanceof AssetPathConflictError) || attempt === 2) throw error;
+                    }
+                }
+            } else {
+                await commitImageFile(current, assetPath, packed, signal);
+            }
+            newFileWritten = assetPath !== current;
+            this.ensureSaveActive(signal);
+            if (assetPath === current) {
+                void refreshImageSrc(current);
+            } else {
+                const blockId = this.scene.blockId || this.target.blockId;
+                if (this.target.pureImage) {
+                    await replaceBlockImage(blockId, assetPath, {
+                        width: this.target.displayWidth,
+                        alt: this.target.alt,
+                        title: this.target.title,
+                    }, signal);
+                } else {
+                    await replaceInlineImage(this.target, assetPath, signal);
+                }
+                linked = true;
+            }
+            return assetPath;
+        } catch (error) {
+            if (newFileWritten && !linked) {
+                try {
+                    await removeUnusedAsset(assetPath);
+                } catch (cleanupError) {
+                    console.warn("换链失败后清理新图片失败", assetPath, cleanupError);
+                }
+            }
+            throw error;
+        }
     }
 
     /**
-     * 保存：把成品 + 工程数据写回同一张图片，不产生任何附档或新资源。
-     *
-     * 因为路径通常不变，连笔记内容都不用改，图文混排也安全；失败时保持编辑器
-     * 打开，让用户能重试，绝不把没保存成功的标注悄悄丢掉。
+     * 保存：先写新图并完成必要的笔记换链，再关闭编辑器。
+     * 旧图只在路径变化且开启自动清理时后台处理，不让清理耗时阻塞保存；
+     * 仍被其它内容引用或清理失败时保留旧图，不影响已经保存的新图。
      */
     private async saveAndClose(): Promise<void> {
-        if (this.finished) return;
-        if (this.linePolyline) this.finishLine();
-        this.finishTextEdit();
-        // 参考插件在保存前会先处理没确认的裁剪框（applyPendingCrop）：
-        // 有框就应用；框被 Delete 清掉了就还原现场，别把临时铺开的完整原图存出去。
-        if (this.cropMode) {
-            if (this.cropRect) this.applyCrop();
-            else this.cancelCrop();
+        if (this.finished || this.saving) return;
+        if (this.packageReadFailed) {
+            showMessage(this.t("status.saveBlocked",
+                "这张图片里的可编辑工程数据已损坏或版本不兼容。为避免覆盖原工程，本次已阻止保存。"), 7000, "error");
+            return;
         }
-        this.scene.blockId = this.target.blockId;
-        this.scene.viewport = {...this.viewport};
-        reindexNumbers(this.scene.objects);
-        this.scene.updatedAt = Date.now();
-        this.scene.imageWidth = this.naturalWidth;
-        this.scene.imageHeight = this.naturalHeight;
-
-        const count = this.scene.objects.length;
+        this.setSaving(true);
+        const controller = new AbortController();
+        this.saveController = controller;
+        const signal = controller.signal;
+        let saved = false;
         try {
-            this.scene.assetPath = await this.writePackagedImage();
-            // 通知文档预览层清掉旧缓存：新封装的图片天生带标注，不需要再叠一层
-            notifySceneSaved(this.scene.blockId, this.scene.assetPath);
-            // 全删光也照样保存（把空白成品写回去），提示别说成「0 个标注」
+            if (this.linePolyline) this.finishLine();
+            this.finishTextEdit();
+            if (this.cropMode) {
+                if (this.cropRect) this.applyCrop();
+                else this.cancelCrop();
+            }
+            this.scene.blockId = this.target.blockId;
+            this.scene.viewport = {...this.viewport};
+            reindexNumbers(this.scene.objects);
+            this.scene.updatedAt = Date.now();
+            this.scene.imageWidth = this.naturalWidth;
+            this.scene.imageHeight = this.naturalHeight;
+
+            const count = this.scene.objects.length;
+            const previousAssetPath = this.target.assetPath || this.sourceAssetPath;
+            this.scene.assetPath = await this.writePackagedImage(signal);
+            saved = true;
             const summary = count > 0
                 ? this.plural(count, ["status.savedCountOne", "1 个标注已保存。"], ["status.savedCount", "{n} 个标注已保存。"])
                 : this.t("status.savedEmpty", "标注已清空。");
-            showMessage(this.tf("status.savedNote", "{summary}编辑信息单独记录，支持再次编辑。", {summary}),
-                4000, "info");
-            this.close();
+            if (!this.finished) {
+                showMessage(this.tf("status.savedNote", "{summary}编辑信息已存入图片，支持再次编辑。", {summary}),
+                    4000, "info");
+            }
+            if (this.autoCleanup && previousAssetPath && previousAssetPath !== this.scene.assetPath) {
+                scheduleUnusedAssetCleanup(previousAssetPath);
+            }
         } catch (error) {
-            // 底层模块抛的字符串已在抛出点翻好；这里只去掉 Error: 前缀
-            const detail = error instanceof Error ? error.message : String(error);
-            showMessage(this.tf("status.saveFailed", "保存失败，编辑器保持打开以免丢失标注：{error}",
-                {error: detail}), 6000, "error");
+            if (!this.finished && !(error instanceof DOMException && error.name === "AbortError")) {
+                const detail = error instanceof Error ? error.message : String(error);
+                showMessage(this.tf("status.saveFailed", "保存失败，编辑器保持打开以免丢失标注：{error}", {error: detail}),
+                    7000, "error");
+            }
+        } finally {
+            if (this.saveController === controller) this.saveController = null;
+            if (!this.finished) {
+                this.setSaving(false);
+                if (saved) this.close();
+            }
         }
     }
 
@@ -9145,8 +9393,13 @@ export class AnnotEditor {
     }
 
     // ---------------------------------------------------------------- 关闭清理
-    public close(): void {
+    public close(force = false): void {
         if (this.finished) return;
+        if (this.saving && !force) {
+            this.setStatus(this.t("status.closeWhileSaving",
+            "正在保存，请等待保存完成；现在关闭不会取消已经提交的写入。"));
+            return;
+        }
         // 关闭前把当前样式记下来（用户可能只是拖了滑块就直接关窗，没触发过 change）
         saveCurrentStyle(this.current);
         const dialog = this.dialog;
@@ -9163,6 +9416,10 @@ export class AnnotEditor {
         if (this.finished) return;
         this.clearTouchHold();
         this.finished = true;
+        this.saveController?.abort();
+        this.saveController = null;
+        for (const id of this.fullscreenTimers) window.clearTimeout(id);
+        this.fullscreenTimers = [];
         // 关窗时必须先把窗口从系统全屏放出来，否则思源会一直停在全屏状态
         this.leaveNativeFullscreen();
         try {

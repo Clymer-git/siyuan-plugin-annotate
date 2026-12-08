@@ -55,6 +55,18 @@
   -webkit-user-select: none;
 }
 
+.annot-root.is-saving .annot-main,
+.annot-root.is-saving .annot-toolbar,
+.annot-root.is-saving .annot-mobile-rail,
+.annot-root.is-saving .annot-mobile-style {
+    pointer-events: none;
+    user-select: none;
+}
+
+.annot-root.is-saving .annot-main {
+    cursor: progress;
+}
+
 .annot-root *,
 .annot-root *::before,
 .annot-root *::after {
@@ -1489,17 +1501,6 @@
   padding: 1px 6px;
 }
 
-/* 文档内标注预览层：只读叠加，不拦截任何鼠标操作。
-   用 :has() 让图片的直接父容器成为定位参照，完全不改原有元素的
-   style / class / data-*，避免思源把临时属性写回笔记内容。 */
-.annot-doc-overlay {
-  pointer-events: none !important;
-}
-
-span[data-type="img"] > span:has(> svg.annot-doc-overlay) {
-  position: relative;
-}
-
 /* ---------------------------------------------------------------- 两行工具栏（参考 Anot8） */
 .annot-titlebar {
   flex: 0 0 auto;
@@ -1526,8 +1527,134 @@ span[data-type="img"] > span:has(> svg.annot-doc-overlay) {
 }
 
 .annot-titlebar > .annot-btn,
-.annot-titlebar > .annot-theme-select {
+.annot-titlebar > .annot-select-shell {
   flex: 0 0 auto;
+}
+
+/* 标题栏控件统一外框：文字按钮、两个下拉、撤销 / 重做和全屏同一高度与圆角。 */
+.annot-titlebar > .annot-btn,
+.annot-titlebar .annot-theme-select,
+.annot-titlebar > .annot-icon-button,
+.annot-titlebar .annot-history .annot-icon-button {
+  box-sizing: border-box;
+  height: 32px;
+  min-width: 32px;
+  border: 1px solid var(--annot-border);
+  border-radius: 6px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 30px;
+}
+
+.annot-select-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.annot-titlebar .annot-theme-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+}
+
+.annot-select-shell::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  color: var(--annot-text-weak);
+  pointer-events: none;
+  transform: translateY(-70%) rotate(45deg);
+}
+
+.annot-save-mode-shell::after {
+  color: var(--annot-accent);
+}
+
+/* 与思源 Windows / Linux 设置页共用 base-select 的展开面板规则。 */
+@supports (appearance: base-select) {
+  .annot-root .annot-theme-select {
+    appearance: base-select;
+    white-space: nowrap;
+  }
+
+  .annot-root .annot-theme-select::picker(select) {
+    appearance: base-select;
+    box-sizing: border-box;
+    overflow: hidden;
+    padding: 6px;
+    border: 1px solid var(--b3-theme-surface-lighter, var(--annot-border));
+    border-radius: var(--b3-border-radius-b, 10px);
+    background: var(--b3-menu-background, var(--annot-panel));
+    color: var(--b3-theme-on-background, var(--annot-text));
+    box-shadow: var(--b3-dialog-shadow, 0 8px 24px rgba(15, 23, 42, .18));
+  }
+
+  .annot-root .annot-theme-select::picker-icon {
+    display: none;
+  }
+
+  .annot-root .annot-theme-select option {
+    margin: 1px 0;
+    padding: 0 9px;
+    border-radius: var(--b3-border-radius, 6px);
+    line-height: 28px;
+    color: var(--b3-theme-on-background, var(--annot-text));
+  }
+
+  .annot-root .annot-theme-select option::checkmark {
+    display: none;
+  }
+
+  .annot-root .annot-theme-select option:hover,
+  .annot-root .annot-theme-select option:focus-visible {
+    background: var(--b3-list-hover, var(--annot-hover));
+  }
+
+  .annot-root .annot-theme-select option:checked {
+    background: var(--annot-accent-soft);
+    color: var(--annot-accent);
+  }
+}
+
+.annot-titlebar .annot-history {
+  padding: 0;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+}
+
+.annot-titlebar .annot-history .annot-icon-button,
+.annot-titlebar > .annot-icon-button {
+  width: 32px;
+  padding: 0;
+}
+
+.annot-titlebar > .annot-btn--primary {
+  border-color: var(--annot-accent);
+  background: var(--annot-accent);
+  color: var(--annot-accent-text);
+}
+
+.annot-titlebar .annot-save-mode-select,
+.annot-auto-cleanup.is-active {
+  border-color: var(--annot-accent);
+  background: var(--annot-accent-soft);
+  color: var(--annot-accent);
+  font-weight: 600;
+}
+
+.annot-auto-cleanup:not(.is-active) {
+  color: var(--annot-text-weak);
+}
+
+.annot-root.is-compact .annot-titlebar__name {
+  display: none;
 }
 
 /* 全屏 / 还原：图标按钮，贴着「保存」右边；全屏时底色变主色以便看出当前状态 */
@@ -2912,6 +3039,101 @@ html.annot-fs .b3-dialog__close {
 
 .annot-mobile-top__spacer {
   flex: 1 1 auto;
+  min-width: 0;
+}
+
+.annot-root--mobile .annot-mobile-top__save-mode-toggle {
+  flex: 0 1 76px;
+  min-width: 56px;
+  max-width: 76px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-color: var(--annot-accent);
+  background: var(--annot-accent-soft);
+  color: var(--annot-accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.annot-mobile-top__save-mode-toggle::after {
+  content: "";
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.annot-mobile-pop.annot-save-pop {
+  box-sizing: border-box;
+  width: 240px;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+
+.annot-mobile-pop__item.annot-save-pop__mode {
+  flex: 0 0 40px;
+  width: 100%;
+  height: 40px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.annot-save-pop__cleanup {
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--annot-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.annot-save-pop__cleanup:hover {
+  background: var(--annot-hover);
+}
+
+.annot-save-pop__cleanup.is-active {
+  background: var(--annot-accent-soft);
+  color: var(--annot-accent);
+}
+
+.annot-save-pop__cleanup b {
+  flex: 0 0 auto;
+  font-size: 11px;
+}
+
+.annot-root--mobile .annot-mobile-top .annot-history,
+.annot-root--mobile .annot-mobile-top .annot-history .annot-icon-button {
+  flex-shrink: 0;
+}
+
+@media (max-width: 380px) {
+  .annot-root--mobile .annot-mobile-top__save-mode-toggle {
+    flex-basis: 64px;
+    max-width: 64px;
+    font-size: 11px;
+  }
+
+  .annot-mobile-top .annot-btn {
+    padding: 0 12px;
+  }
 }
 
 /* 顶部只放按钮，不要 PC 那种带边框的分组框 */
@@ -5009,6 +5231,18 @@ html.annot-fs .b3-dialog__close {
    这里只补图标尺寸；触屏再额外扩一圈看不见的热区，视觉不变、手指更好点。 */
 .annot-quick-entry {
   position: relative;
+}
+
+/* 原生复制 / OCR 尚未生成时，更多按钮仍保留 --only 供思源识别；
+   只在这里补视觉圆角，不修改原生类。原生动作生成后此选择器自然失效。 */
+.img[data-annot-quick] .annot-quick-entry ~ .protyle-icon--only {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* 原生动作先生成时，原 --first 在快捷入口右侧已经是中间按钮。 */
+.img[data-annot-quick] .annot-quick-entry ~ .protyle-icon--first {
+  border-radius: 0;
 }
 
 /* 尺寸和思源原生 .protyle-icon>svg 一模一样（16px）。

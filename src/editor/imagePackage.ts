@@ -1,28 +1,21 @@
 /**
- * 图片封装：一张自带工程数据的 PNG（参考 imgReEditor 的做法）。
+ * 一张图片同时保存成品画面和可编辑工程数据。
  *
- * 之前每次保存都会新上传一张 `-annot.svg`，再写一份 `.annot.json` 附档和块 ID 索引，
- * 改十次就多二十个文件，而且这些文件在思源的资源管理里清不掉。现在改成：
- *
- *   - 成品画面直接烘焙成 PNG，**覆盖笔记里正在引用的那个资源文件**，路径不变；
- *     不换链接、不动笔记内容，图片与文字同段也不会被冲掉，更不会多出未引用资源。
- *   - 「完整原始底图 + 矢量标注 + 画布 / 裁剪窗口」打包成 JSON，写进 PNG 的
- *     tEXt 元数据块（参考项目 `insertPNGTextChunk` / `readPNGTextChunk`）。
- *   - 重新右键编辑时从这张 PNG 里把工程数据读回来：底图仍是完整原图，所以
- *     标注可以接着改、裁掉的范围还能扩回来；正文、双击看图、导出、手机端
- *     看到的则是 PNG 里的成品画面，不依赖插件。
- *
- * 一个文件同时是「成品」和「工程文件」，与参考插件完全同一套思路。
+ * 标准模式沿用 v1：PNG 成品 + 未压缩 tEXt，原图字节不变。
+ * 轻量模式使用 v2：WebP 成品 + deflate 压缩的 zTXt 数据。
+ * WebP 没有 PNG 物理块，因此把同一份 zTXt 数据放进 WebP 可忽略的自定义 RIFF 块。
  */
 
+import {deflate, inflate} from "pako";
 import type {AnnotScene} from "../types";
 import {tr} from "../i18n";
 
-/** tEXt 块的关键字；普通图片没有这个块，就按未编辑过的图片处理 */
+/** 工程块的关键字；普通图片没有这个块，就按未编辑过的图片处理 */
 export const PACKAGE_KEY = "siyuan-plugin-annotate";
-export const PACKAGE_VERSION = 1;
+export const PACKAGE_VERSION_V1 = 1;
+export const PACKAGE_VERSION = 2;
 
-/** 完整原始底图（未经旋转 / 裁剪 / 二次压缩） */
+/** 完整底图；轻量模式首次封装后可能已是不可逆转换的 WebP */
 export interface ImageBase {
     /** data:image/...;base64,... */
     dataUrl: string;
@@ -30,7 +23,6 @@ export interface ImageBase {
     height: number;
 }
 
-/** PNG 里装的那份可继续编辑的数据 */
 export interface ImagePackage {
     version: number;
     base: ImageBase;
@@ -59,9 +51,37 @@ function isPng(bytes: Uint8Array): boolean {
     return PNG_SIGNATURE.every((value, index) => bytes[index] === value);
 }
 
+function isWebp(bytes: Uint8Array): boolean {
+    return bytes.length >= 12 && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF"
+        && String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP";
+}
+
 function readUint32(bytes: Uint8Array, offset: number): number {
     return (((bytes[offset] << 24) | (bytes[offset + 1] << 16)
         | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0);
+}
+
+function readUint32LE(bytes: Uint8Array, offset: number): number {
+    return (((bytes[offset]) | (bytes[offset + 1] << 8)
+        | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0);
+}
+
+function writeUint32(bytes: Uint8Array, offset: number, value: number): void {
+    bytes[offset] = (value >>> 24) & 0xff;
+    bytes[offset + 1] = (value >>> 16) & 0xff;
+    bytes[offset + 2] = (value >>> 8) & 0xff;
+    bytes[offset + 3] = value & 0xff;
+}
+
+function writeUint32LE(bytes: Uint8Array, offset: number, value: number): void {
+    bytes[offset] = value & 0xff;
+    bytes[offset + 1] = (value >>> 8) & 0xff;
+    bytes[offset + 2] = (value >>> 16) & 0xff;
+    bytes[offset + 3] = (value >>> 24) & 0xff;
+}
+
+function fourCc(value: string): Uint8Array {
+    return new TextEncoder().encode(value);
 }
 
 function chunkType(bytes: Uint8Array, offset: number): string {
@@ -79,95 +99,160 @@ function concat(parts: Uint8Array[]): Uint8Array {
     return out;
 }
 
-/** 列出所有块（含长度与起始位置），块不完整时立即停止 */
-function chunksOf(bytes: Uint8Array): Array<{start: number; size: number; type: string}> {
-    const chunks: Array<{start: number; size: number; type: string}> = [];
+interface ContainerChunk {
+    start: number;
+    size: number;
+    type: string;
+    dataStart: number;
+    dataEnd: number;
+}
+
+function pngChunksOf(bytes: Uint8Array): ContainerChunk[] {
+    const chunks: ContainerChunk[] = [];
     let offset = 8;
     while (offset + 12 <= bytes.length) {
         const length = readUint32(bytes, offset);
         if (length > bytes.length - offset - 12) break;
-        chunks.push({start: offset, size: 12 + length, type: chunkType(bytes, offset)});
+        chunks.push({
+            start: offset, size: 12 + length, type: chunkType(bytes, offset),
+            dataStart: offset + 8, dataEnd: offset + 8 + length,
+        });
         offset += 12 + length;
     }
     return chunks;
 }
 
-/** 这个块是不是我们写的那条工程数据 */
-function isOurTextChunk(bytes: Uint8Array, chunk: {start: number; size: number}): boolean {
-    const start = chunk.start + 8;
-    const end = chunk.start + chunk.size - 4;
-    const separator = new TextEncoder().encode(PACKAGE_KEY).length;
-    if (start + separator >= end) return false;
-    if (bytes[start + separator] !== 0) return false;
-    return new TextDecoder().decode(bytes.subarray(start, start + separator)) === PACKAGE_KEY;
+function webpChunksOf(bytes: Uint8Array): ContainerChunk[] {
+    const chunks: ContainerChunk[] = [];
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+        const length = readUint32LE(bytes, offset + 4);
+        const size = 8 + length + (length & 1);
+        if (length > bytes.length - offset - 8) break;
+        chunks.push({
+            start: offset, size, type: String.fromCharCode(...bytes.subarray(offset, offset + 4)),
+            dataStart: offset + 8, dataEnd: offset + 8 + length,
+        });
+        offset += size;
+    }
+    return chunks;
 }
 
-/** 从 PNG 字节里取出工程数据；不是我们生成的图片返回 null */
+function isOurChunk(bytes: Uint8Array, chunk: ContainerChunk): boolean {
+    if (chunk.type !== "tEXt" && chunk.type !== "zTXt") return false;
+    const separator = PACKAGE_KEY.length;
+    if (chunk.dataStart + separator >= chunk.dataEnd) return false;
+    if (bytes[chunk.dataStart + separator] !== 0) return false;
+    return new TextDecoder().decode(bytes.subarray(chunk.dataStart, chunk.dataStart + separator)) === PACKAGE_KEY;
+}
+
+/** 是否带有本插件的工程块；损坏或不兼容时也用于阻止覆盖保存。 */
+export function hasPackage(bytes: Uint8Array): boolean {
+    if (isPng(bytes)) return pngChunksOf(bytes).some((chunk) => isOurChunk(bytes, chunk));
+    if (isWebp(bytes)) return webpChunksOf(bytes).some((chunk) => isOurChunk(bytes, chunk));
+    return false;
+}
+
+function validPackage(value: unknown, version: number): ImagePackage | null {
+    const data = value as ImagePackage | null;
+    if (!data || data.version !== version) return null;
+    if (!data.base?.dataUrl?.startsWith("data:image/")) return null;
+    if (!data.scene || !Array.isArray(data.scene.objects)) return null;
+    return data;
+}
+
+function readChunkPackage(bytes: Uint8Array, chunk: ContainerChunk, crcEnd?: number): ImagePackage | null {
+    if (!isOurChunk(bytes, chunk)) return null;
+    if (crcEnd !== undefined && crc32(bytes.subarray(chunk.start + 4, crcEnd)) !== readUint32(bytes, crcEnd)) return null;
+    try {
+        let payload = bytes.subarray(chunk.dataStart + PACKAGE_KEY.length + 1, chunk.dataEnd);
+        let version = PACKAGE_VERSION_V1;
+        if (chunk.type === "zTXt") {
+            if (payload.length < 1 || payload[0] !== 0) return null;
+            payload = inflate(payload.subarray(1));
+            version = PACKAGE_VERSION;
+        }
+        return validPackage(JSON.parse(new TextDecoder().decode(payload)), version);
+    } catch {
+        return null;
+    }
+}
+
+/** 同时读取 v1 PNG/tEXt 与 v2 PNG、WebP 的 zTXt 工程数据。 */
 export function readPackage(bytes: Uint8Array): ImagePackage | null {
-    if (!isPng(bytes)) return null;
-    const decoder = new TextDecoder();
-    for (const chunk of chunksOf(bytes)) {
-        if (chunk.type !== "tEXt" || !isOurTextChunk(bytes, chunk)) continue;
-        const start = chunk.start + 8 + PACKAGE_KEY.length + 1;
-        const end = chunk.start + chunk.size - 4;
-        try {
-            const data = JSON.parse(decoder.decode(bytes.subarray(start, end))) as ImagePackage;
-            if (!data || data.version !== PACKAGE_VERSION) return null;
-            if (!data.base?.dataUrl?.startsWith("data:image/")) return null;
-            if (!data.scene || !Array.isArray(data.scene.objects)) return null;
-            return data;
-        } catch {
-            return null;
+    if (isPng(bytes)) {
+        for (const chunk of pngChunksOf(bytes)) {
+            if (!isOurChunk(bytes, chunk)) continue;
+            return readChunkPackage(bytes, chunk, chunk.dataEnd);
+        }
+        return null;
+    }
+    if (isWebp(bytes)) {
+        for (const chunk of webpChunksOf(bytes)) {
+            if (!isOurChunk(bytes, chunk)) continue;
+            return readChunkPackage(bytes, chunk);
         }
     }
     return null;
 }
 
-/** 图片里是否带我们的工程数据（正文预览层用它判断要不要再叠一层标注） */
-export function hasPackage(bytes: Uint8Array): boolean {
-    if (!isPng(bytes)) return false;
-    return chunksOf(bytes).some((chunk) => chunk.type === "tEXt" && isOurTextChunk(bytes, chunk));
-}
-
-/**
- * 把工程数据写进 PNG：先删掉旧的同一条 tEXt，再在 IEND 之前插入新块。
- * CRC 按 PNG 规范覆盖「块类型 + 块数据」，写错会导致整张图打不开。
- */
-export function writePackage(png: Uint8Array, data: ImagePackage): Uint8Array {
-    if (!isPng(png)) throw new Error(tr("err.notPng", "不是有效的 PNG，无法写入编辑数据"));
-
-    const kept = chunksOf(png)
-        .filter((chunk) => !(chunk.type === "tEXt" && isOurTextChunk(png, chunk)))
-        .map((chunk) => png.subarray(chunk.start, chunk.start + chunk.size));
-
+function packagePayload(data: ImagePackage): {type: string; payload: Uint8Array} {
     const keyword = new TextEncoder().encode(PACKAGE_KEY);
-    const text = new TextEncoder().encode(JSON.stringify(data));
-    const payload = concat([keyword, new Uint8Array([0]), text]);
-    const type = new Uint8Array([0x74, 0x45, 0x58, 0x74]); // tEXt
-    const crcInput = concat([type, payload]);
-    const crc = crc32(crcInput);
-    const head = new Uint8Array(8);
-    head[0] = (payload.length >>> 24) & 0xff;
-    head[1] = (payload.length >>> 16) & 0xff;
-    head[2] = (payload.length >>> 8) & 0xff;
-    head[3] = payload.length & 0xff;
-    head.set(type, 4);
-    const tail = new Uint8Array(4);
-    tail[0] = (crc >>> 24) & 0xff;
-    tail[1] = (crc >>> 16) & 0xff;
-    tail[2] = (crc >>> 8) & 0xff;
-    tail[3] = crc & 0xff;
-    const chunk = concat([head, payload, tail]);
-
-    // IEND 必须留在最后；没有 IEND 的 PNG 本身就不合法
-    const iendIndex = kept.findIndex((part) => chunkType(part, 0) === "IEND");
-    const result = iendIndex >= 0
-        ? concat([...kept.slice(0, iendIndex), chunk, ...kept.slice(iendIndex)])
-        : concat([...kept, chunk]);
-    return concat([PNG_SIGNATURE, result]);
+    const json = new TextEncoder().encode(JSON.stringify(data));
+    if (data.version === PACKAGE_VERSION_V1) {
+        return {type: "tEXt", payload: concat([keyword, new Uint8Array([0]), json])};
+    }
+    if (data.version === PACKAGE_VERSION) {
+        return {type: "zTXt", payload: concat([keyword, new Uint8Array([0, 0]), deflate(json)])};
+    }
+    throw new Error(tr("err.packageVersion", "图片工程数据版本不兼容，已阻止保存"));
 }
 
-/** PNG 成品的字节 → 可写入思源 / 可当 Blob 的 Uint8Array */
+function pngChunk(type: string, payload: Uint8Array): Uint8Array {
+    const head = new Uint8Array(8);
+    writeUint32(head, 0, payload.length);
+    head.set(fourCc(type), 4);
+    const tail = new Uint8Array(4);
+    writeUint32(tail, 0, crc32(concat([fourCc(type), payload])));
+    return concat([head, payload, tail]);
+}
+
+function writePngPackage(png: Uint8Array, data: ImagePackage): Uint8Array {
+    const kept = pngChunksOf(png)
+        .filter((chunk) => !isOurChunk(png, chunk))
+        .map((chunk) => png.subarray(chunk.start, chunk.start + chunk.size));
+    const {type, payload} = packagePayload(data);
+    const chunk = pngChunk(type, payload);
+    const iendIndex = kept.findIndex((part) => chunkType(part, 0) === "IEND");
+    if (iendIndex < 0) throw new Error(tr("err.notPng", "不是有效的 PNG，无法写入编辑数据"));
+    return concat([PNG_SIGNATURE, ...kept.slice(0, iendIndex), chunk, ...kept.slice(iendIndex)]);
+}
+
+function webpChunk(type: string, payload: Uint8Array): Uint8Array {
+    const head = new Uint8Array(8);
+    head.set(fourCc(type), 0);
+    writeUint32LE(head, 4, payload.length);
+    const padding = payload.length & 1 ? [new Uint8Array([0])] : [];
+    return concat([head, payload, ...padding]);
+}
+
+function writeWebpPackage(webp: Uint8Array, data: ImagePackage): Uint8Array {
+    const kept = webpChunksOf(webp)
+        .filter((chunk) => !isOurChunk(webp, chunk))
+        .map((chunk) => webp.subarray(chunk.start, chunk.start + chunk.size));
+    const {type, payload} = packagePayload(data);
+    const result = concat([webp.subarray(0, 12), ...kept, webpChunk(type, payload)]);
+    writeUint32LE(result, 4, result.length - 8);
+    return result;
+}
+
+/** 写入前移除旧工程块，同一底图反复保存不会累积历史副本。 */
+export function writePackage(image: Uint8Array, data: ImagePackage): Uint8Array {
+    if (isPng(image)) return writePngPackage(image, data);
+    if (isWebp(image)) return writeWebpPackage(image, data);
+    throw new Error(tr("err.notPng", "不是有效的 PNG，无法写入编辑数据"));
+}
+
 export async function pngBytesOf(blob: Blob): Promise<Uint8Array> {
     return new Uint8Array(await blob.arrayBuffer());
 }

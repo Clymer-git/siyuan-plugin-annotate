@@ -122,7 +122,7 @@ window.__error = "";
     // 有 /assets/source.png 时用它当底图（做集市预览图要放真图），否则用合成的示意底图
     window.__imageUrl = makeImageDataUrl();
     try {
-      // 这里是原生 fetch（下面才把 window.fetch 换成打桩版）
+      // 优先读取真实原图；读取失败时保留合成图，不影响截图脚本
       const sourceRes = await fetch("/assets/source.png");
       if (sourceRes.ok) {
         const blob = await sourceRes.blob();
@@ -148,40 +148,6 @@ window.__error = "";
       menu: {addItem: () => {}, addSeparator: () => {}},
     }});
     window.__menuItem.click();
-
-    // 文档内预览用的假 sidecar + 一段真实的正文图片块 DOM
-    const docScene = {
-      version: 1, blockId: "doc-block-1", assetPath: "assets/demo.png",
-      imageWidth: 1200, imageHeight: 800,
-      objects: [{
-        id: "doc-obj-1", type: "arrow",
-        geometry: {start: {x: 100, y: 100}, end: {x: 700, y: 500}, control: null},
-        style: {color: "#EF4444", lineWidth: 6, opacity: 1},
-        meta: {label: "箭头", createdAt: 1, updatedAt: 1},
-      }],
-      viewport: {zoom: 1, panX: 0, panY: 0}, updatedAt: 1,
-    };
-    const docFiles = {
-      "data/storage/petal/siyuan-plugin-annotate/index.json":
-        JSON.stringify({"doc-block-1": "data/assets/demo.png.annot.json"}),
-      "data/assets/demo.png.annot.json": JSON.stringify(docScene),
-    };
-    const realFetch = window.fetch.bind(window);
-    window.fetch = async (url, options = {}) => {
-      if (String(url) === "/api/file/getFile") {
-        const {path: filePath} = JSON.parse(options.body);
-        const data = docFiles[filePath];
-        return new Response(data ?? "missing", {status: data === undefined ? 404 : 200});
-      }
-      return realFetch(url, options);
-    };
-    const doc = document.createElement("div");
-    doc.className = "protyle-wysiwyg";
-    doc.innerHTML = '<div data-node-id="doc-block-1" data-type="NodeParagraph">' +
-      '<span contenteditable="false" data-type="img" class="img"><span> </span>' +
-      '<span><img src="' + window.__imageUrl + '" data-src="assets/demo.png" style="width:300px;height:200px"></span>' +
-      '<span> </span></span></div>';
-    document.body.append(doc);
 
     window.__ready = true;
   } catch (e) {

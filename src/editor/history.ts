@@ -34,7 +34,7 @@ export class EditorHistory {
         this.stack = [clone(initial)];
     }
 
-    /** 从 sidecar 还原场景后重置历史：撤销的起点是「刚打开时」，而不是空白画布 */
+    /** 从图片内嵌工程数据还原场景后重置历史：撤销起点是「刚打开时」，而不是空白画布 */
     reset(snapshot: EditorSnapshot): void {
         this.stack = [clone(snapshot)];
         this.cursor = 0;

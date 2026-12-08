@@ -83,6 +83,8 @@ class FakePlugin {
             once: (type, cb) => listeners.set(type, cb),
         };
     }
+    async loadData(name) { return this.data[name] ?? null; }
+    async saveData(name, data) { this.data[name] = data; }
 }
 const listeners = new Map();
 win.siyuan = {
@@ -106,7 +108,7 @@ const PluginClass = moduleObj.exports.default || moduleObj.exports;
 
 const tick = (ms = 12) => new Promise((r) => setTimeout(r, ms));
 const plugin = new PluginClass({app: {}, name: "siyuan-plugin-annotate", i18n: en});
-plugin.onload();
+await plugin.onload();
 
 // 打开编辑器：右键菜单里那一项
 const fakeImg = {getAttribute: (n) => (n === "data-src" ? "assets/demo.png" : "assets/demo.png")};

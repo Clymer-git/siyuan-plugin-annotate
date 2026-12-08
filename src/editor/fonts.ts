@@ -302,9 +302,21 @@ async function readIndex(): Promise<Record<string, {label: string; file: string}
 async function writeIndex(index: Record<string, {label: string; file: string}>): Promise<void> {
     try {
         await putFile(INDEX_PATH, new Blob([JSON.stringify(index)], {type: "application/json"}), "index.json");
-    } catch {
-        // 索引写不进去不影响字体本身可用
+    } catch (error) {
+        console.warn("字体索引保存失败，字体文件本身仍保留", error);
     }
+}
+
+let indexQueue: Promise<void> = Promise.resolve();
+
+function updateIndex(mutator: (index: Record<string, {label: string; file: string}>) => void): Promise<void> {
+    const operation = indexQueue.then(async () => {
+        const index = await readIndex();
+        mutator(index);
+        await writeIndex(index);
+    });
+    indexQueue = operation.catch(() => {});
+    return operation;
 }
 
 /** 列出用户上传的字体（顺便注册到文档字体集） */
@@ -362,9 +374,9 @@ export async function uploadFontFile(file: File): Promise<FontEntry> {
     await putFile(path, new Blob([buffer], {type: "application/octet-stream"}), fileName);
     const label = file.name.replace(/\.[^.]+$/, "");
     uploaded.set(family, {path, label});
-    const index = await readIndex();
-    index[family] = {label, file: fileName};
-    await writeIndex(index);
+    await updateIndex((index) => {
+        index[family] = {label, file: fileName};
+    });
     return {family, label, source: "upload", path};
 }
 
@@ -378,9 +390,9 @@ export async function removeUploadedFont(family: string): Promise<void> {
         // 文件已经不在了也继续清索引
     }
     uploaded.delete(family);
-    const index = await readIndex();
-    delete index[family];
-    await writeIndex(index);
+    await updateIndex((index) => {
+        delete index[family];
+    });
 }
 
 /** 这个字体是不是用户上传的（导出时要内嵌，系统字体不用） */

@@ -7,7 +7,8 @@
  *
  * 现在统一走思源插件官方的 saveData / loadData：
  * - 启动时由插件把读到的对象灌进来（hydrate）
- * - 各模块读写仍然用同步接口（readItem / writeItem），内部是内存缓存 + 防抖落盘
+ * - 普通配置读写用同步接口（readItem / writeItem），内部是内存缓存 + 防抖落盘
+ * - 清理队列等不能容忍丢失窗口的数据可在 writeItem 后立即调用 flushStorage
  * - 落盘一次写整个对象，写进 petal 目录下的 data.json
  */
 
@@ -16,12 +17,17 @@ type Flush = (payload: Record<string, string>) => void | Promise<void>;
 let flush: Flush | null = null;
 let cache: Record<string, string> = {};
 let timer: ReturnType<typeof setTimeout> | null = null;
+let dirty = false;
+let revision = 0;
+let writing: Promise<void> = Promise.resolve();
 const FLUSH_DELAY = 300;
 
 /** 插件启动时接入官方 API；payload 里带着上次存下的所有键值 */
 export function attachStorage(persisted: unknown, save: Flush): void {
     flush = save;
     cache = {};
+    dirty = false;
+    revision = 0;
     if (!persisted || typeof persisted !== "object") return;
     for (const [key, value] of Object.entries(persisted as Record<string, unknown>)) {
         if (typeof value === "string") {
@@ -46,10 +52,12 @@ export function readItem(key: string): string | null {
 /** 写：内存立刻生效，磁盘防抖落盘；不依赖调用方 await */
 export function writeItem(key: string, value: string): void {
     cache[key] = value;
+    dirty = true;
+    revision++;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
         timer = null;
-        safeFlush();
+        void safeFlush();
     }, FLUSH_DELAY);
 }
 
@@ -72,22 +80,28 @@ function legacySnapshot(): Record<string, string> {
 export const PREFIX = "siyuan-plugin-annotate";
 
 /** 立刻落盘（关闭编辑器等时机调用，避免最后一次改动丢在防抖窗口里） */
-export function flushStorage(): void {
+export async function flushStorage(): Promise<void> {
     if (timer) {
         clearTimeout(timer);
         timer = null;
     }
-    safeFlush();
+    await safeFlush();
+    await writing;
 }
 
-/** 落盘并吞掉异常：测试环境或宿主没提供 saveData 时不能把界面带崩 */
-function safeFlush(): void {
-    try {
-        const result = flush?.({...cache, ...legacySnapshot()});
-        if (result && typeof (result as Promise<void>).catch === "function") {
-            (result as Promise<void>).catch(() => {});
+/** 没有改动时不重写整份配置，避免启动读取失败后覆盖原文件。 */
+function safeFlush(): Promise<void> {
+    if (!dirty) return writing;
+    const version = revision;
+    const payload = {...cache, ...legacySnapshot()};
+    writing = writing.then(async () => {
+        try {
+            await flush?.(payload);
+            if (revision === version) dirty = false;
+        } catch (error) {
+            dirty = true;
+            console.warn("勾画阁·猫抓：配置保存失败，将在下次修改或卸载时重试", error);
         }
-    } catch {
-        // 忽略
-    }
+    });
+    return writing;
 }

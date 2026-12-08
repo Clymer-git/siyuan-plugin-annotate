@@ -10,6 +10,43 @@
 
 import {tr} from "./i18n";
 
+const DEFAULT_TIMEOUT = 30_000;
+const WRITE_TIMEOUT = 120_000;
+
+async function fetchWithTimeout(input: string, init: RequestInit = {}, timeout = DEFAULT_TIMEOUT): Promise<Response> {
+    const controller = new AbortController();
+    const external = init.signal;
+    const abort = () => controller.abort();
+    if (external?.aborted) controller.abort();
+    else external?.addEventListener("abort", abort, {once: true});
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, timeout);
+    try {
+        return await fetch(input, {...init, signal: controller.signal});
+    } catch (error) {
+        if (timedOut) throw new Error(tr("err.requestTimeout", "请求超时，请检查思源是否仍在运行"));
+        throw error;
+    } finally {
+        clearTimeout(timer);
+        external?.removeEventListener("abort", abort);
+    }
+}
+
+async function requireSuccess(response: Response, fallback: string): Promise<any> {
+    if (!response.ok) throw new Error(`${fallback}（HTTP ${response.status}）`);
+    let result: any;
+    try {
+        result = await response.json();
+    } catch {
+        throw new Error(fallback);
+    }
+    if (!result || result.code !== 0) throw new Error(result?.msg || fallback);
+    return result;
+}
+
 /** 桌面端（含浏览器桌面版）：用鼠标 + 多栏布局 */
 export function isDesktopFrontend(frontend: string): boolean {
     return frontend === "desktop" || frontend === "desktop-window" || frontend === "browser-desktop";
@@ -74,9 +111,9 @@ export interface ImageTarget {
     assetPath: string;
     /** 浏览器可加载地址 */
     url: string;
-    /** 图片所在块 ID（sidecar 的主关联键） */
+    /** 图片所在块 ID，保存换链和恢复场景时使用 */
     blockId: string;
-    /** 当前编辑器实例，后续插入导出图片时要用 */
+    /** 打开图片菜单时所属的思源编辑器实例 */
     protyle: unknown;
     /**
      * 图片在笔记里的自定义显示宽度（用户在正文里拖过图片右下角）。
@@ -94,35 +131,24 @@ export interface ImageTarget {
      * 否则会把同段落的文字一起冲掉，宁可只保存标注。
      */
     pureImage: boolean;
+    /** 当前图片在块内图片序列中的位置，供图文混排时只替换这一张 */
+    imageIndex: number;
+    /** 打开时的正文块；保存前重新克隆，不改原 DOM */
+    blockElement: HTMLElement | null;
 }
 
 /**
- * 文档内只读预览层的类名。
- * 它被塞在图片所在段落内部，里面会有文字标注 —— 统计「段落里还有没有别的文字」
- * 时必须把它排除掉，否则「图上已经有标注文字」会被误判成图文混排，
- * 导致旋转/裁切不再写回笔记图片（v0.7.1 实测踩到）。
- */
-export const DOC_OVERLAY_CLASS = "annot-doc-overlay";
-
-/**
- * 统计块内的「正文文字」，用来判断图片是不是独占一段。
- *
- * 必须排除两类东西：
- * 1. 插件自己的文档预览层（里面有标注文字）；
- * 2. 图片自身的 DOM —— 思源会把图注渲染成 `.protyle-action__title`（里面有文本），
- *    还有拖拽点 / 更多按钮。不排除的话，「图片 + 图注」会被当成图文混排，
- *    裁切 / 旋转就不会写回笔记里的图片（v0.9.8 用户实测踩到）。
- *
- * 做法是克隆一份、把这两类整棵删掉再读文本，比逐个节点递归更不容易漏。
+ * 统计块内的正文文字，用来判断图片是不是独占一段。
+ * 克隆后移除图片自身 DOM，避免图注、拖拽点和更多按钮被误认为正文。
  * 测试替身可能没有 cloneNode，退回 textContent。
  */
-function blockTextExcludingOverlay(block: HTMLElement | null): string {
+function blockTextExcludingImage(block: HTMLElement | null): string {
     if (!block) return "";
     const clone = (block as unknown as {cloneNode?: (deep: boolean) => HTMLElement}).cloneNode;
     if (typeof clone !== "function") return block.textContent || "";
     try {
         const copy = clone.call(block, true);
-        copy.querySelectorAll(`[data-type="img"], .${DOC_OVERLAY_CLASS}`).forEach((el) => el.remove());
+        copy.querySelectorAll('[data-type="img"]').forEach((el) => el.remove());
         return copy.textContent || "";
     } catch {
         return block.textContent || "";
@@ -189,9 +215,14 @@ export function readImageTarget(detail: any): ImageTarget | null {
     const blockId = block?.getAttribute("data-node-id") || "";
     // 图片本身没有文字，段落里还剩文字就说明是「图文混排」；
     // 另外只有段落能整段换成图片，列表项/表格单元格之类换了会破坏结构。
-    const blockText = blockTextExcludingOverlay(block).replace(/[\s\u200b]+/g, "");
+    const blockText = blockTextExcludingImage(block).replace(/[\s\u200b]+/g, "");
     const blockType = block?.getAttribute("data-type") || "";
-    const pureImage = blockText.length === 0 && (blockType === "" || blockType === "NodeParagraph");
+    const images = typeof block?.querySelectorAll === "function"
+        ? Array.from(block.querySelectorAll('[data-type="img"] img'))
+        : [img];
+    const imageIndex = Math.max(0, images.indexOf(img));
+    const pureImage = images.length === 1 && blockText.length === 0 &&
+        (blockType === "" || blockType === "NodeParagraph");
 
     return {
         assetPath, url, blockId,
@@ -199,20 +230,34 @@ export function readImageTarget(detail: any): ImageTarget | null {
         displayWidth: imageDisplayWidth(img),
         alt: imageAltText(img, assetPath),
         title: imageTitleText(img),
-        pureImage,
+        pureImage, imageIndex, blockElement: block,
     };
 }
 
-/** 用公开 API 读取资源文件二进制；马赛克采样、PNG 导出、sidecar 读取都会用到 */
-export async function getFileBlob(path: string): Promise<Blob> {
-    const response = await fetch("/api/file/getFile", {
+/** 用公开 API 读取图片、字体等资源文件的二进制内容 */
+export async function getFileBlobIfExists(path: string, signal?: AbortSignal): Promise<Blob | null> {
+    const response = await fetchWithTimeout("/api/file/getFile", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({path}),
+        signal,
     });
+    if (response.status === 404) return null;
     if (!response.ok) {
         throw new Error(tr("err.readFile", "读取文件失败：{path}（HTTP {status}）",
             {path, status: response.status}));
+    }
+    if ((response.headers.get("Content-Type") || "").includes("application/json")) {
+        let result: any;
+        try {
+            result = await response.json();
+        } catch {
+            throw new Error(tr("err.readFile", "读取文件失败：{path}", {path}));
+        }
+        const missing = result?.code === 404 || (result?.code === -1 &&
+            /does not exist|no such file|not found|不存在|系统找不到|找不到指定/i.test(result?.msg || ""));
+        if (missing) return null;
+        throw new Error(result?.msg || tr("err.readFile", "读取文件失败：{path}", {path}));
     }
     const blob = await response.blob();
     if (!blob || blob.size === 0) {
@@ -221,17 +266,28 @@ export async function getFileBlob(path: string): Promise<Blob> {
     return blob;
 }
 
+export async function getFileBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    const blob = await getFileBlobIfExists(path, signal);
+    if (!blob) throw new Error(tr("err.emptyFile", "文件为空：{path}", {path}));
+    return blob;
+}
+
 /** 用公开 API 写入文件（FormData 字段名以 kernel/apicontract/file.go 为准） */
-export async function putFile(path: string, file: Blob, fileName: string): Promise<void> {
+export async function putFile(path: string, file: Blob, fileName: string, signal?: AbortSignal): Promise<void> {
     const form = new FormData();
     form.append("path", path);
     form.append("isDir", "false");
     form.append("modTime", String(Date.now()));
     form.append("file", file, fileName);
-    const response = await fetch("/api/file/putFile", {method: "POST", body: form});
-    if (!response.ok) {
-        throw new Error(tr("err.writeFile", "写入文件失败：{path}（HTTP {status}）",
-            {path, status: response.status}));
+    const response = await fetchWithTimeout("/api/file/putFile", {method: "POST", body: form, signal}, WRITE_TIMEOUT);
+    await requireSuccess(response, tr("err.writeFileBare", "写入文件失败：{path}", {path}));
+}
+
+/** 写入后重新读取并逐字节核对，避免把部分写入当成成功。 */
+export async function verifyFileBytes(path: string, expected: Uint8Array, signal?: AbortSignal): Promise<void> {
+    const actual = new Uint8Array(await (await getFileBlob(path, signal)).arrayBuffer());
+    if (actual.length !== expected.length || actual.some((value, index) => value !== expected[index])) {
+        throw new Error(tr("err.writeVerify", "文件写入校验失败：{path}", {path}));
     }
 }
 
@@ -244,7 +300,7 @@ export interface DirEntry {
 
 export async function readDir(path: string): Promise<DirEntry[]> {
     try {
-        const response = await fetch("/api/file/readDir", {
+        const response = await fetchWithTimeout("/api/file/readDir", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({path}),
@@ -257,60 +313,81 @@ export async function readDir(path: string): Promise<DirEntry[]> {
     }
 }
 
+export class AssetPathConflictError extends Error {
+    constructor() {
+        super(tr("err.assetPathConflict", "图片文件名刚刚被其它保存占用，将换名重试"));
+        this.name = "AssetPathConflictError";
+    }
+}
+
+/** 新资源通过重命名落位；内核保证目标已存在时拒绝，不会覆盖另一保存刚创建的文件。 */
+export async function renameFile(path: string, newPath: string, signal?: AbortSignal): Promise<void> {
+    const response = await fetchWithTimeout("/api/file/renameFile", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({path, newPath}),
+        signal,
+    }, WRITE_TIMEOUT);
+    if (response.status === 409) throw new AssetPathConflictError();
+    if (response.ok) {
+        const result = await response.clone().json().catch(() => null);
+        if (result?.code === 409) throw new AssetPathConflictError();
+    }
+    await requireSuccess(response, tr("err.renameFileBare", "移动图片文件失败：{path}", {path: newPath}));
+}
+
 /** 删除文件（用户移除自己上传的字体） */
 export async function removeFile(path: string): Promise<void> {
-    const response = await fetch("/api/file/removeFile", {
+    const response = await fetchWithTimeout("/api/file/removeFile", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({path}),
     });
-    if (!response.ok) throw new Error(tr("err.deleteFile", "删除文件失败：{path}（HTTP {status}）",
-        {path, status: response.status}));
+    await requireSuccess(response, tr("err.deleteFileBare", "删除文件失败：{path}", {path}));
 }
 
-/** 用 /upload 上传资源，返回 assets/xxx 路径（内核与 /api/asset/upload 等价） */export async function uploadAsset(file: Blob, fileName: string, docId?: string): Promise<string> {
-    const form = new FormData();
-    form.append("file[]", file, fileName);
-    if (docId) form.append("id", docId);
-    const response = await fetch("/upload", {method: "POST", body: form});
-    const result = await response.json();
-    const succMap = result?.data?.succMap as Record<string, string> | undefined;
-    const found = succMap?.[fileName] ?? Object.values(succMap ?? {})[0];
-    if (!found) throw new Error(tr("err.uploadAsset", "上传图片失败：内核未返回资源路径"));
-    return found;
+/** 让思源清理单个旧资源；仍被引用或本次业务清理失败时返回 false，不解析消息文案。 */
+export async function removeUnusedAsset(assetPath: string): Promise<boolean> {
+    const response = await fetchWithTimeout("/api/asset/removeUnusedAsset", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({path: assetPath}),
+    });
+    if (!response.ok) {
+        throw new Error(tr("err.cleanupOldAssetHttp", "清理旧原图失败（HTTP {status}）",
+            {status: response.status}));
+    }
+    const result = await response.json().catch(() => null);
+    if (result?.code === 0) return true;
+    return false;
 }
 
 /** 块属性（IAL）：`/api/attr/getBlockAttrs` 返回的扁平结构 */
 export type BlockAttrs = Record<string, string>;
 
-export async function getBlockAttrs(blockId: string): Promise<BlockAttrs> {
-    try {
-        const response = await fetch("/api/attr/getBlockAttrs", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({id: blockId}),
-        });
-        if (!response.ok) return {};
-        const result = await response.json();
-        const data = result?.data;
-        return data && typeof data === "object" ? data as BlockAttrs : {};
-    } catch {
-        return {};
+export async function getBlockAttrs(blockId: string, signal?: AbortSignal): Promise<BlockAttrs> {
+    const response = await fetchWithTimeout("/api/attr/getBlockAttrs", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({id: blockId}),
+        signal,
+    });
+    const result = await requireSuccess(response, tr("err.readBlockAttrs", "读取块属性失败，已停止换链"));
+    const data = result?.data;
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new Error(tr("err.readBlockAttrs", "读取块属性失败，已停止换链"));
     }
+    return data as BlockAttrs;
 }
 
-async function setBlockAttrs(blockId: string, attrs: BlockAttrs): Promise<void> {
-    const response = await fetch("/api/attr/setBlockAttrs", {
+async function setBlockAttrs(blockId: string, attrs: BlockAttrs, signal?: AbortSignal): Promise<void> {
+    const response = await fetchWithTimeout("/api/attr/setBlockAttrs", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({id: blockId, attrs}),
+        signal,
     });
-    if (!response.ok) throw new Error(tr("err.blockAttrs", "写回块属性失败（HTTP {status}）",
-        {status: response.status}));
-    const result = await response.json();
-    if (result && typeof result.code === "number" && result.code !== 0) {
-        throw new Error(result.msg || tr("err.blockAttrsBare", "写回块属性失败"));
-    }
+    await requireSuccess(response, tr("err.blockAttrsBare", "写回块属性失败"));
 }
 
 /** 换图时要原样带回的块属性（id / updated 由内核自己维护，不要碰） */
@@ -337,42 +414,57 @@ function restorableAttrs(attrs: BlockAttrs): BlockAttrs {
  * - **块自身的属性**（居中、自定义属性等）：doUpdate 只补 id，其余 IAL 会一起丢，
  *   所以更新前后各取一次属性，把非 id/updated 的原样写回。
  */
+async function updateBlockAndRestoreAttrs(
+    blockId: string,
+    dataType: "markdown" | "dom",
+    data: string,
+    before: BlockAttrs,
+    signal?: AbortSignal,
+): Promise<void> {
+    const response = await fetchWithTimeout("/api/block/updateBlock", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({id: blockId, dataType, data}),
+        signal,
+    }, WRITE_TIMEOUT);
+    await requireSuccess(response, tr("err.updateBlockBare", "更新笔记图片失败"));
+    const restore = restorableAttrs(before);
+    if (Object.keys(restore).length) await setBlockAttrs(blockId, restore, signal);
+}
+
 export async function replaceBlockImage(
     blockId: string,
     assetPath: string,
     options: {width?: string; alt?: string; title?: string} = {},
+    signal?: AbortSignal,
 ): Promise<void> {
-    const before = await getBlockAttrs(blockId);
+    const before = await getBlockAttrs(blockId, signal);
     const alt = (options.alt || "").replace(/[[\]\\]/g, "");
-    // 图注用双引号包在地址后面；图注里本身有双引号时换成单引号，避免把 markdown 拆坏
     const title = (options.title || "").replace(/"/g, "'").trim();
     const width = (options.width || "").trim();
-    // 行内 IAL：紧跟在图片后面，作用在这张图上
     const ial = width ? `{: style="width: ${width};"}` : "";
     const data = `![${alt}](${assetPath}${title ? ` "${title}"` : ""})${ial}`;
+    await updateBlockAndRestoreAttrs(blockId, "markdown", data, before, signal);
+}
 
-    const response = await fetch("/api/block/updateBlock", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({id: blockId, dataType: "markdown", data}),
-    });
-    if (!response.ok) {
-        throw new Error(tr("err.updateBlock", "更新笔记图片失败（HTTP {status}）", {status: response.status}));
+/** 图文混排：克隆正文块后只换当前 img，同段文字和其它图片原样保留。 */
+export async function replaceInlineImage(target: ImageTarget, assetPath: string, signal?: AbortSignal): Promise<void> {
+    if (!target.blockId || !target.blockElement) {
+        throw new Error(tr("err.inlineBlockMissing", "找不到图片所在段落"));
     }
-    const result = await response.json();
-    if (result && typeof result.code === "number" && result.code !== 0) {
-        throw new Error(result.msg || tr("err.updateBlockBare", "更新笔记图片失败"));
+    const before = await getBlockAttrs(target.blockId, signal);
+    const copy = target.blockElement.cloneNode(true) as HTMLElement;
+    const images = Array.from(copy.querySelectorAll<HTMLImageElement>('[data-type="img"] img'));
+    const img = images[target.imageIndex];
+    if (!img) throw new Error(tr("err.inlineImageChanged", "正文图片位置已经变化，请关闭编辑器后重试"));
+    const current = normalizeAssetPath(img.getAttribute("data-src") || img.getAttribute("src") || "");
+    if (current !== target.assetPath) {
+        throw new Error(tr("err.inlineImageChanged", "正文图片位置已经变化，请关闭编辑器后重试"));
     }
-
-    // 块属性丢了就补回去；补失败不影响图片本身，只是少了个对齐方式
-    const restore = restorableAttrs(before);
-    if (Object.keys(restore).length) {
-        try {
-            await setBlockAttrs(blockId, restore);
-        } catch {
-            // 忽略：图片已经换好，属性尽力而为
-        }
-    }
+    img.setAttribute("data-src", assetPath);
+    img.setAttribute("src", assetPath);
+    img.removeAttribute("srcset");
+    await updateBlockAndRestoreAttrs(target.blockId, "dom", copy.outerHTML, before, signal);
 }
 
 /**
@@ -401,8 +493,9 @@ export async function refreshImageSrc(assetPath: string): Promise<void> {
         // 资源路径通常是不带前导斜杠的 `assets/xxx.png`，fetch 时补成绝对路径，
         // 免得相对当前编辑器所在的路由解析跑到别处去。
         const url = clean.startsWith("/") ? clean : `/${clean}`;
-        const response = await fetch(url, {cache: "reload"});
-        if (response.ok) await response.arrayBuffer();
+        const response = await fetchWithTimeout(url, {cache: "reload"}, 15_000);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        await response.arrayBuffer();
     } catch (error) {
         // 资源已经写成功了，刷新预览失败不该反过来把保存判成失败
         console.warn("刷新图片缓存失败", clean, error);
