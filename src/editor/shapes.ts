@@ -1206,19 +1206,6 @@ function makeHandle(
         });
         icon.append(svgEl("path", {d: HANDLE_ICONS[marker], fill: "currentColor"}));
         group.append(icon);
-    } else if (marker === "diamond") {
-        const r = radius * 1.02;
-        group.append(svgEl("polygon", {
-            points: `${p.x},${p.y - r} ${p.x + r},${p.y} ${p.x},${p.y + r} ${p.x - r},${p.y}`,
-            fill: "var(--annot-panel)", stroke: "var(--annot-accent)",
-            "stroke-width": strokeWidth, "pointer-events": "none",
-        }));
-    } else {
-        group.append(svgEl("circle", {
-            cx: p.x, cy: p.y, r: radius,
-            fill: "var(--annot-panel)", stroke: "var(--annot-accent)",
-            "stroke-width": strokeWidth, "pointer-events": "none",
-        }));
     }
     if (name === "curve" || name === "tip") {
         group.append(svgEl("circle", {
@@ -1276,10 +1263,10 @@ export function renderHandles(
                 "stroke-dasharray": dash, opacity: 0.65, "pointer-events": "none",
             }));
         }
-        // 端点圆点与文本工具同档（dotSizes）；菱形曲线点保持原样
+        // 端点圆点与曲线菱形点共用同一档尺寸；菱形只画一次，避免双线加粗
         handlesGroup.append(makeHandle("start", a.start, zoom, "circle", dotSizes));
         handlesGroup.append(makeHandle("end", a.end, zoom, "circle", dotSizes));
-        handlesGroup.append(makeHandle("curve", control, zoom, "diamond", sizes));
+        handlesGroup.append(makeHandle("curve", control, zoom, "diamond", dotSizes));
     } else if (object.type === "measure") {
         const m = object.geometry as MeasureGeometry;
         // 尺寸线两端的圆点同样用 dotSizes，和箭头、文本一致
@@ -1342,7 +1329,7 @@ export function renderHandles(
         if (object.type === "number") {
             const n = object.geometry as NumberGeometry;
             const tip = n.tip ?? {x: n.center.x, y: n.center.y - n.radius - 20 / zoom};
-            handlesGroup.append(makeHandle("tip", tip, zoom, "diamond", sizes));
+            handlesGroup.append(makeHandle("tip", tip, zoom, "diamond", dotSizes));
         }
         if (object.type === "magnifier") {
             // 锚点单独一个手柄：拖动它只换「看哪儿」，镜框不动。

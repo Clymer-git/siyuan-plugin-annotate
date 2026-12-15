@@ -2,7 +2,7 @@
   "name": "siyuan-plugin-annotate",
   "author": "Clymer-git",
   "url": "https://github.com/Clymer-git/siyuan-plugin-annotate",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "minAppVersion": "3.8.5",
   "kernels": [
     "all"

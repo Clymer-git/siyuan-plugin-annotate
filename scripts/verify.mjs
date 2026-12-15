@@ -1295,6 +1295,10 @@ check("1.4.0-alpha.70：端点控制点统一到文本档（0.52），界线控�
     srcShapes2.includes("sizes.radius * 0.52") &&
     srcShapes2.includes("const gap = 0;") &&
     !srcShapes2.includes("0.67"));
+check("箭头曲线与序号引线菱形点只画一次，并与圆形端点同档",
+    srcShapes2.includes('makeHandle("curve", control, zoom, "diamond", dotSizes)') &&
+    srcShapes2.includes('makeHandle("tip", tip, zoom, "diamond", dotSizes)') &&
+    !srcShapes2.includes("radius * 1.02"));
 
 check("图片快捷入口不改写原生 --only / --last，避免阻断复制与 OCR 的后续插入",
     !srcQuickEntry.includes("classList.remove") && !srcQuickEntry.includes("classList.replace") &&

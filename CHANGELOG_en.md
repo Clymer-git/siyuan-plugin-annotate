@@ -2,6 +2,10 @@
 
 Chinese version: [CHANGELOG.md](CHANGELOG.md)
 
+## 1.6.1 · 2026-12-15
+
+- Fixed: an arrow tool's curved control point had a doubled outline that made the shape look thicker.
+
 ## 1.6.0 · 2026-12-09
 
 - New: image saving adds Standard PNG and Lightweight WebP modes with embedded projects and re-editing; matching formats are overwritten, format changes are saved as new files and relinked.

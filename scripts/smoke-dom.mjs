@@ -1698,6 +1698,18 @@ if (process.argv[3] === "--m4") {
         q('[data-action="auto-cleanup"]')?.getAttribute("aria-pressed") === "true" &&
         !!q('[data-action="auto-cleanup"]')?.getAttribute("title"));
     draw("arrow", {x: 60, y: 60}, {x: 220, y: 140});
+    check("M4 箭头曲线菱形只绘制一次，并与圆形端点同档同描边",
+        q('[data-handle="curve"]')?.querySelectorAll("polygon").length === 1 &&
+        (() => {
+            const endpoint = q('[data-handle="start"] circle:last-of-type');
+            const polygon = q('[data-handle="curve"] polygon');
+            if (!endpoint || !polygon) return false;
+            const radius = Number(endpoint.getAttribute("r"));
+            const values = (polygon.getAttribute("points") || "").match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+            const ys = values.filter((_, index) => index % 2 === 1);
+            return Math.abs(Math.max(...ys) - Math.min(...ys) - radius * 2 * 1.32) < 0.01 &&
+                polygon.getAttribute("stroke-width") === endpoint.getAttribute("stroke-width");
+        })());
     draw("rect", {x: 260, y: 60}, {x: 420, y: 180});
     click('button[data-tool="text"]');
     ptr("pointerdown", {x: 80, y: 260});

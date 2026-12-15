@@ -1,6 +1,6 @@
 {
   "name": "siyuan-plugin-annotate",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "description": "思源笔记图片标注插件 —— 标准 PNG / 轻量 WebP 双模式，同格式覆盖，跨格式换链，可自动清理旧图",
   "type": "module",
