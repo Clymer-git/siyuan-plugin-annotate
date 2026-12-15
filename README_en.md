@@ -12,15 +12,6 @@ Annotate and crop images right inside SiYuan. **Choose Standard (PNG) or Lightwe
 
 - Fixed: an arrow tool's curved control point had a doubled outline that made the shape look thicker.
 
-**1.6.0** · 2026-12-09
-
-- New: image saving adds Standard PNG and Lightweight WebP modes with embedded projects and re-editing; matching formats are overwritten, format changes are saved as new files and relinked.
-- New: image saving adds a persistent automatic old-image cleanup option that removes unreferenced files after relinking, with retry on failure and recovery after restart.
-- Fixed: failed writes, repeated clicks or filename conflicts during image saving could damage the original image.
-- Fixed: saving an image in mixed content could remove text in the same block, captions, block attributes or other images.
-- Fixed: damaged editable image data could be overwritten with a blank project.
-- Fixed: adding a second finger or lifting a finger during two-finger drawing could lose the draft or cause position or size jumps.
-
 📖 [Full changelog (CHANGELOG_en.md)](https://github.com/Clymer-git/siyuan-plugin-annotate/blob/main/CHANGELOG_en.md)
 
 ## Why it is different
